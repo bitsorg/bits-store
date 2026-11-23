@@ -38,7 +38,8 @@ var (
 		adminPrefix + "gc": true, adminPrefix + "gc/files": true, adminPrefix + "gc/log": true,
 		adminPrefix + "problems": true, adminPrefix + "git": true, adminPrefix + "fills": true}
 	adminActions = map[string]bool{adminPrefix + "withdraw": true, adminPrefix + "lift": true,
-		adminPrefix + "delete": true, adminPrefix + "gc/plan": true, adminPrefix + "gc/apply": true}
+		adminPrefix + "delete": true, adminPrefix + "gc/plan": true, adminPrefix + "gc/apply": true,
+		adminPrefix + "written": true}
 	adminQuestions = map[string]bool{adminPrefix + "where": true}
 )
 
@@ -105,6 +106,8 @@ func (s *Server) serveAdmin(w http.ResponseWriter, r *http.Request) (int, *token
 		return s.adminLift(w, r, t), t, p
 	case adminPrefix + "delete":
 		return s.adminDelete(w, r, t), t, p
+	case adminPrefix + "written":
+		return s.adminWritten(w, r, t), t, p
 	case adminPrefix + "gc/plan":
 		return s.adminGCPlan(w, r, t), t, p
 	case adminPrefix + "gc/apply":
@@ -805,6 +808,72 @@ func writeJSON(w http.ResponseWriter, v any) int {
 	w.Header().Set("Cache-Control", "no-store")
 	json.NewEncoder(w).Encode(v)
 	return http.StatusOK
+}
+
+const maxWritten = 10 // keys a PUT /_admin/written takes
+
+// adminWritten indexes manifests a writer put in a bucket itself (PUT {"bucket", "keys"}),
+// as the bucket has them now: read on the next tick, never drift for the next listing.
+func (s *Server) adminWritten(w http.ResponseWriter, r *http.Request, t *token.Token) int {
+	var req struct {
+		Bucket string   `json:"bucket"`
+		Keys   []string `json:"keys"`
+	}
+	if !readJSON(w, r, &req) || len(req.Keys) == 0 || len(req.Keys) > maxWritten {
+		return failMsg(w, http.StatusBadRequest, "body")
+	}
+	if s.index == nil {
+		return fail(w, http.StatusNotFound)
+	}
+	places := map[string]bool{} // each key's, one in all
+	for _, k := range req.Keys {
+		found := false
+		for _, b := range s.bindings {
+			_, bucket, _ := strings.Cut(s.place[b.Volume], " ")
+			if b.Format == "manifests" && bucket == req.Bucket && under(&b, k) && !s.stores[b.Volume].Anonymous() {
+				places[s.place[b.Volume]], found = true, true
+			}
+		}
+		if !found || len(k) > 1024 || strings.HasPrefix(k, stagingPrefix+"/") {
+			return failMsg(w, http.StatusBadRequest, "key")
+		}
+	}
+	if len(places) != 1 {
+		return failMsg(w, http.StatusBadRequest, "bucket: on more than one endpoint")
+	}
+	at := slices.Collect(maps.Keys(places))[0]
+	ctx, st, out := r.Context(), s.stores[s.keyed(at)], map[string]string{}
+	for _, k := range req.Keys {
+		o, known, err := s.index.Get(ctx, at, k) // before the Stat: Forget only what was seen
+		if err != nil {
+			log.Printf("admin written: %s: %v", k, err)
+			return fail(w, http.StatusInternalServerError)
+		}
+		fi, there, err := st.Stat(ctx, k)
+		if err != nil {
+			log.Printf("admin written: %s: %v", k, err)
+			return failMsg(w, http.StatusBadGateway, "the bucket did not answer")
+		}
+		switch now := s.now(); { // after the Stat: never before a listing that began meanwhile
+		case !there && known:
+			out[k], err = "gone", s.index.Forget(ctx, at, k, o.ETag)
+		case !there:
+			out[k] = "gone"
+		case known && o.Size == fi.Size && o.ETag == fi.ETag:
+			out[k] = "same"
+		default:
+			out[k] = map[bool]string{true: "changed", false: "new"}[known]
+			err = s.index.Put(ctx, at, index.Object{Key: k, Size: fi.Size, ETag: fi.ETag, Mtime: now}, now)
+		}
+		if err != nil {
+			log.Printf("admin written: %s: %v", k, err)
+			return fail(w, http.StatusInternalServerError)
+		}
+		if out[k] != "same" {
+			log.Printf("admin written: %q %s by %q", k, out[k], t.Sub)
+		}
+	}
+	return writeJSON(w, map[string]any{"keys": out})
 }
 
 // adminDelete deletes one package file of a tarballs binding (PUT {"binding", "key",

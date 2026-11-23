@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -1002,5 +1003,72 @@ func TestAdminFills(t *testing.T) {
 	}
 	if w := doAdmin(s, "GET", "/_admin/fills?since=2100-01-01", auth); w.Code != 200 || !strings.Contains(w.Body.String(), `"fills":[]`) {
 		t.Errorf("since a day to come: %d %s", w.Code, w.Body)
+	}
+}
+
+// A writer that put manifests in the bucket itself says so: the index takes them as
+// the bucket has them, the next tick reads them, and the next listing finds no drift.
+func TestAdminWritten(t *testing.T) {
+	s, m, x, _ := gcSetup(t)
+	ctx := context.Background()
+	man, sig := "MM/common-manifest-el9.json", "MM/common-manifest-el9.json.sig"
+	later := s.now().Add(s.verifyEvery + time.Minute)
+	s.now = func() time.Time { return later }
+	admin := adminToken(t, s, "admin:certifier", time.Minute, "PUT /_admin/written")
+	put := func(code int, tok, body string) map[string]string {
+		t.Helper()
+		r := httptest.NewRequest("PUT", "/_admin/written", strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+tok)
+		w := httptest.NewRecorder()
+		if s.ServeAdmin(w, r); w.Code != code {
+			t.Fatalf("%s: want %d, got %d %s", body, code, w.Code, w.Body)
+		}
+		var got struct{ Keys map[string]string }
+		json.Unmarshal(w.Body.Bytes(), &got)
+		return got.Keys
+	}
+	keys := func(ks ...string) string {
+		b, _ := json.Marshal(map[string]any{"bucket": "bits", "keys": ks})
+		return string(b)
+	}
+	put(401, "junk", keys(man))
+	put(403, adminToken(t, s, "admin:x", time.Minute, "PUT /_admin/delete"), keys(man))
+	put(400, admin, keys("TT/el9/dist/x"))                       // not under a manifests binding
+	put(400, admin, keys("PUBT/x.json"))                         // a tarballs binding
+	put(400, admin, `{"bucket": "open", "keys": ["MM/a.json"]}`) // another bucket
+	put(400, admin, keys())
+	put(400, admin, keys(man, man, man, man, man, man, man, man, man, man, man))
+	put(400, admin, `{"bucket": "bits", "keys": ["MM/a.json"], "why": "x"}`)
+	m.statFails = man
+	put(502, admin, keys(man))
+
+	m.objs[man], m.objs[sig] = []byte(`{"kind": "common-manifest"}`), []byte("{}")
+	m.objs["MM/new.json"] = []byte("{}")
+	got := put(200, admin, keys(man, sig, "MM/new.json", "MM/never.json", "PM/release_y-1/b.el9.json"))
+	want := map[string]string{man: "changed", sig: "changed", "MM/new.json": "new", "MM/never.json": "gone",
+		"PM/release_y-1/b.el9.json": "gone"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	if o, _ := indexed(t, s, "s3", man); o.ETag != m.etag(man) || o.SHA256 != "" {
+		t.Fatalf("not indexed as the bucket has it: %+v", o)
+	}
+	if got := put(200, admin, keys(man)); got[man] != "same" {
+		t.Fatalf("again: %v", got)
+	}
+	todo, err := x.ManifestsToRead(ctx, s.place["s3"], "MM", s.manifestKeys.IDs(), later, 10)
+	if err != nil || !slices.ContainsFunc(todo, func(r index.ToRead) bool { return r.Key == man }) {
+		t.Fatalf("not to be read: %v %v", todo, err)
+	}
+	delete(m.objs, "MM/new.json")
+	if got := put(200, admin, keys("MM/new.json")); got["MM/new.json"] != "gone" {
+		t.Fatalf("gone: %v", got)
+	}
+	if _, ok := indexed(t, s, "s3", "MM/new.json"); ok {
+		t.Fatal("a key gone from the bucket is still indexed")
+	}
+	s.verifyDue(ctx, map[string]time.Time{})
+	if _, d, ok, _ := x.Verified(ctx, s.place["s3"]); !ok || d.Missing+d.Changed != 0 { // Extra: gcSetup's young
+		t.Fatalf("drift: %+v", d)
 	}
 }

@@ -225,6 +225,11 @@ Design: bits-services ADR 0004. One static Go binary: `make build`, `make test`.
   collection could plan its bucket now and no manifest keeps its hash (as `-gc` has
   them: `409` otherwise, with why). The index forgets it at once; the answer is
   `{"deleted", "size"}`.
+  `PUT /_admin/written` `{"bucket", "keys"}` (10 at most, under `manifests` bindings of
+  that bucket): a writer that puts manifests in the bucket itself (the orchestrator's
+  certifier) says so. Each is indexed as the bucket has it now, read on the next tick
+  and no drift for the next listing; the answer is `{"keys": {key: "new", "changed",
+  "same" or "gone"}}`.
   `PUT /_admin/gc/plan` `{"grace", "read", "reads", "keep_builds", "max"}` (Go
   durations; `-gc`'s defaults for those left out, all with `{}`) plans a collection in the background
   as `-gc` does: `202 {"id"}`, `409` while another job runs (one at a time). Each plan
