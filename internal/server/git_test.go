@@ -72,7 +72,7 @@ func newGitUpstream(t *testing.T) *gitUpstream {
 					return
 				}
 			}
-			r.Body = io.NopCloser(bytes.NewReader(b))
+			r.Body, r.ContentLength, r.TransferEncoding = io.NopCloser(bytes.NewReader(b)), int64(len(b)), nil
 		}
 		h.ServeHTTP(w, r)
 	}))
@@ -157,6 +157,20 @@ func TestGit(t *testing.T) {
 	if rs := s.gitRepos(gone); len(rs) != 0 {
 		t.Fatalf("after the request ended: %+v", rs)
 	}
+	// a checkout of many files: git sends its fetch of them chunked (over http.postBuffer)
+	for i := 0; i < 4000; i++ {
+		os.WriteFile(filepath.Join(up.work, fmt.Sprintf("many-%04d.txt", i)), []byte(fmt.Sprint(i)), 0o644)
+	}
+	many := up.commit(t, "many-done.txt", "many", "many")
+	wt := filepath.Join(c, "wt")
+	git(t, c, "clone", "-q", "--no-checkout", "--filter=tree:0", url, wt)
+	git(t, wt, "-c", "http.postBuffer=131072", "checkout", "-q", many)
+	if got := git(t, wt, "show", "HEAD:many-3999.txt"); got != "3999" {
+		t.Fatalf("a checkout of 4001 files through the store: %q", got)
+	}
+	git(t, up.work, "rm", "-q", "many-*.txt", "many-done.txt")
+	git(t, up.work, "commit", "-q", "-m", "fewer")
+	git(t, up.work, "push", "-q", "origin", "main")
 	// a new tag upstream: fetched by name (git names it), at once
 	v2 := up.commit(t, "b.txt", "two", "v2")
 	git(t, cg, "fetch", "-q", "--filter=tree:0", "origin", "refs/tags/v2:refs/tags/v2")

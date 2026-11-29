@@ -516,6 +516,7 @@ func (s *Server) gitBackend(w http.ResponseWriter, r *http.Request, root, repo s
 	r2.URL.RawPath = ""
 	r2.Body = io.NopCloser(bytes.NewReader(raw))
 	r2.ContentLength = int64(len(raw))
+	r2.TransferEncoding = nil // read whole: Go's CGI refuses a chunked one, as git sends a big fetch (400)
 	h := &cgi.Handler{Path: gitBackend, Root: "", Env: []string{"GIT_PROJECT_ROOT=" + root,
 		"GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
 		"HOME=/nonexistent", "GIT_NO_LAZY_FETCH=1"}, InheritEnv: []string{"PATH"},
