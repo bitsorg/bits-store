@@ -69,8 +69,9 @@ Design: bits-services ADR 0004. One static Go binary: `make build`, `make test`.
   verifies over these and the bytes it downloaded; one without, from before, never.
   `deny` (`["sha256:<hex>", ...]`) withdraws builds by the sha256 they were stored
   with, from the next reload of config.json: a read finds none (`404`: bits rebuilds
-  it, or reads another group's) and an upload of those bytes is refused (`403
-  denied`), even one started before (one already being stored may still land, not
+  it, or reads another group's) and an upload declaring that sha256 is refused (`403
+  denied`; the store checks size and MD5, not the sha256: the same bytes declared
+  otherwise meet the hash's folder still holding them, `409`), even one started before (one already being stored may still land, not
   read), so they are never signed again. The object stays until deleted, and with it
   the hash's folder: delete it so that a rebuild (other bytes) is stored. Build hosts
   keep what they downloaded. The admin API withdraws builds the same way, at once
