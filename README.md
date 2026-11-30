@@ -129,7 +129,9 @@ Design: bits-services ADR 0004. One static Go binary: `make build`, `make test`.
   `refs/bits/<tree>`, so a branch moved or deleted upstream never loses it. A tag
   held never moves (a moved one is logged, once); upstream down, what is held is
   served. One fetch per repository at a time, another request waiting for it (up to
-  15 minutes); git's own fetches reach only what the fetch policy allows, and a new
+  15 minutes); at most 16 `git http-backend` answers at once, 4 per token's subject, 12
+  without a token (a request waits up to 30 s for one, then `503` with `Retry-After`;
+  bits then reads upstream); git's own fetches reach only what the fetch policy allows, and a new
   repository of an untrusted host counts against the day's budgets. A client
   without protocol v2 is sent upstream (`302`); a full clone (no `--filter`) is not
   served; pushes are refused; a repository upstream does not have is not made. Needs `-data`; the volume, with keys, is for the

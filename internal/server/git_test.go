@@ -279,6 +279,61 @@ func TestGitRequests(t *testing.T) {
 			t.Errorf("%s: %d %q, want %d %q", name, w.Code, w.Header().Get("Location"), c.code, c.loc)
 		}
 	}
+	// one subject's git http-backends at their limit: the next waits, then is refused
+	git(t, t.TempDir(), "init", "-q", "--bare", filepath.Join(s.git.root, "GIT", "github.com", "a", "b.git"))
+	defer func(w time.Duration) { gitSlotWait = w }(gitSlotWait)
+	gitSlotWait = 20 * time.Millisecond
+	refs := func() *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", "/git/github.com/a/b/info/refs?service=git-upload-pack", nil)
+		r.Header.Set("Git-Protocol", "version=2")
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		return w
+	}
+	for range maxGitBackendsAnon {
+		s.git.backends.take(context.Background(), "anonymous", 0)
+	}
+	if w := refs(); w.Code != 503 || w.Header().Get("Retry-After") == "" {
+		t.Fatalf("over the limit: %d %v", w.Code, w.Header())
+	}
+	s.git.backends.give("anonymous")
+	if w := refs(); w.Code != 200 {
+		t.Fatalf("a backend free: %d %s", w.Code, w.Body)
+	}
+}
+
+// A request waiting for a git http-backend is woken when one ends; the limit in
+// all holds across subjects.
+func TestGitSlots(t *testing.T) {
+	var g gitSlots
+	ctx := context.Background()
+	for i := range maxGitBackends {
+		if !g.take(ctx, fmt.Sprint("s", i%(maxGitBackends/maxGitBackendsPerSub)), 0) {
+			t.Fatalf("slot %d", i)
+		}
+	}
+	if g.take(ctx, "other", 0) {
+		t.Fatal("past the limit in all")
+	}
+	var anon gitSlots
+	for range maxGitBackendsAnon {
+		anon.take(ctx, "anonymous", 0)
+	}
+	if anon.take(ctx, "anonymous", 0) || !anon.take(ctx, "build:1", 0) {
+		t.Fatal("without a token: past its limit, or a token's subject kept out")
+	}
+	got := make(chan bool)
+	go func() { got <- g.take(ctx, "other", time.Hour) }()
+	time.Sleep(20 * time.Millisecond)
+	g.give("s0")
+	select {
+	case ok := <-got:
+		if !ok || g.n != maxGitBackends || g.by["s0"] != maxGitBackendsPerSub-1 {
+			t.Fatalf("woken: %v, %d, %v", ok, g.n, g.by)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("not woken")
+	}
 }
 
 // A git binding needs a volume with keys (the repositories' bundles go there) and

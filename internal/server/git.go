@@ -37,7 +37,13 @@ const (
 	gitWait    = 15 * time.Minute // a request waits this long for the repository's fetch
 	gitRunTime = time.Hour        // one git command upstream, at most
 	maxGitBody = 16 << 20         // a client's request (its haves and wants)
+
+	maxGitBackends       = 16 // git http-backend processes at once
+	maxGitBackendsPerSub = 4  // of one token's subject
+	maxGitBackendsAnon   = 12 // without a token: builds through a public binding, all one subject
 )
+
+var gitSlotWait = 30 * time.Second // a request waits this long for a backend
 
 var (
 	gitScheme      = "https" // tests: http
@@ -66,6 +72,62 @@ type gitShared struct {
 	root      string // -data/git; empty: no git bindings served
 	mu        sync.Mutex
 	refreshed map[string]time.Time
+	backends  gitSlots
+}
+
+// gitSlots bounds the git http-backend processes, in all and per subject; a
+// request waits for one, woken when one ends.
+type gitSlots struct {
+	mu    sync.Mutex
+	n     int
+	by    map[string]int
+	freed chan struct{} // closed when one ends
+}
+
+func (g *gitSlots) take(ctx context.Context, sub string, wait time.Duration) bool {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	for {
+		g.mu.Lock()
+		limit := maxGitBackendsPerSub
+		if sub == "anonymous" {
+			limit = maxGitBackendsAnon
+		}
+		if g.n < maxGitBackends && g.by[sub] < limit {
+			if g.by == nil {
+				g.by = map[string]int{}
+			}
+			g.n++
+			g.by[sub]++
+			g.mu.Unlock()
+			return true
+		}
+		if g.freed == nil {
+			g.freed = make(chan struct{})
+		}
+		freed := g.freed
+		g.mu.Unlock()
+		select {
+		case <-freed:
+		case <-timer.C:
+			return false
+		case <-ctx.Done():
+			return false
+		}
+	}
+}
+
+func (g *gitSlots) give(sub string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.n--
+	if g.by[sub]--; g.by[sub] <= 0 {
+		delete(g.by, sub)
+	}
+	if g.freed != nil {
+		close(g.freed)
+		g.freed = nil
+	}
 }
 
 // gitProxy is the proxy git's own fetches go through, so that they reach only the
@@ -207,6 +269,16 @@ func (s *Server) serveGit(w http.ResponseWriter, r *http.Request, b *Binding, ke
 			return fail(w, http.StatusBadGateway)
 		}
 	}
+	sub := "anonymous"
+	if t != nil {
+		sub = t.Sub
+	}
+	if !s.git.backends.take(r.Context(), sub, gitSlotWait) {
+		s.warnf("git_busy", sub, "git %s: no git http-backend free for %s", repo, sub)
+		w.Header().Set("Retry-After", "30")
+		return fail(w, http.StatusServiceUnavailable)
+	}
+	defer s.git.backends.give(sub)
 	return s.gitBackend(w, r, root, repo, raw)
 }
 
