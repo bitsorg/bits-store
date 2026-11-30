@@ -144,7 +144,8 @@ Design: bits-services ADR 0004. One static Go binary: `make build`, `make test`.
   other token reads as anyone does, a bad one gets `401`. What a fetch brings is then
   public, from `site_hosts` too. A public `tarballs` binding likewise reads by plain
   URLs, its volume's keys listing for it.
-- Where a fetch may go (`fetch` in the configuration): http(s) only, no proxy; never
+- Where a fetch may go (`fetch` in the configuration): http(s) only, ports 80 and 443
+  (another only for a `site_hosts` entry naming it, `host:port`), no proxy; never
   loopback, link-local or the host's own addresses; the site network (private
   addresses and `site_ranges`) only for the hosts in `site_hosts`; anywhere public
   otherwise. bits-store resolves each host itself and checks every address it

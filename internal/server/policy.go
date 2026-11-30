@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -20,6 +21,7 @@ const defaultDaily = 100 // fetches a day from untrusted domains, per subject an
 type fetchPolicy struct {
 	site                  []netip.Prefix
 	siteHosts             map[string]bool
+	sitePorts             map[string]bool // host:port a site_hosts entry names: besides 80 and 443
 	trusted               []string
 	perSubject, perDomain int
 }
@@ -27,7 +29,7 @@ type fetchPolicy struct {
 var hostName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$`)
 
 func newPolicy(c FetchConf) (*fetchPolicy, error) {
-	p := &fetchPolicy{siteHosts: map[string]bool{}, perSubject: c.PerSubject, perDomain: c.PerDomain}
+	p := &fetchPolicy{siteHosts: map[string]bool{}, sitePorts: map[string]bool{}, perSubject: c.PerSubject, perDomain: c.PerDomain}
 	for _, r := range c.SiteRanges {
 		pr, err := netip.ParsePrefix(r)
 		if err != nil || pr.Addr().Is4In6() { // addresses are checked unmapped
@@ -36,10 +38,17 @@ func newPolicy(c FetchConf) (*fetchPolicy, error) {
 		p.site = append(p.site, pr.Masked())
 	}
 	for _, h := range c.SiteHosts {
-		if _, err := netip.ParseAddr(h); err == nil || !hostName.MatchString(h) {
-			return nil, fmt.Errorf("fetch.site_hosts: %q is not a lower-case host name", h)
+		name, port, withPort := strings.Cut(h, ":")
+		if n, err := strconv.Atoi(port); withPort && (err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port) {
+			return nil, fmt.Errorf("fetch.site_hosts: %q: a port is 1 to 65535", h)
 		}
-		p.siteHosts[h] = true
+		if _, err := netip.ParseAddr(name); err == nil || !hostName.MatchString(name) {
+			return nil, fmt.Errorf("fetch.site_hosts: %q is not a lower-case host name[:port]", h)
+		}
+		p.siteHosts[name] = true
+		if withPort {
+			p.sitePorts[h] = true
+		}
 	}
 	for _, d := range c.Trusted {
 		if !hostName.MatchString(d) {
@@ -70,6 +79,12 @@ var fetchAllowed = func(p *fetchPolicy, host string, a netip.Addr) bool {
 		}
 	}
 	return public(a) || p.siteHosts[host] && a.IsPrivate()
+}
+
+// fetchPortAllowed says whether a fetch may connect to port of host: 80 and 443,
+// others only as a site_hosts entry names them.
+var fetchPortAllowed = func(p *fetchPolicy, host, port string) bool {
+	return port == "80" || port == "443" || p.sitePorts[host+":"+port]
 }
 
 // isTrusted reports whether host is a trusted domain or under one.
@@ -114,6 +129,9 @@ func (p *fetchPolicy) dial(ctx context.Context, network, addr string) (net.Conn,
 		return nil, err
 	}
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if !fetchPortAllowed(p, host, port) {
+		return nil, fmt.Errorf("%w (port %s of %s)", errNotAllowed, port, host) // logged, not answered
+	}
 	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	if err != nil {
 		return nil, err

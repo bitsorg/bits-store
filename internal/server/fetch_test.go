@@ -3,10 +3,12 @@
 package server
 
 import (
+	"context"
 	"crypto/md5"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -81,9 +83,39 @@ func ask(s *Server, path, src, tok string) *httptest.ResponseRecorder {
 
 // allow replaces the address check for a test.
 func allow(t *testing.T, f func(host string, a netip.Addr) bool) {
-	old := fetchAllowed
+	old, oldPort := fetchAllowed, fetchPortAllowed
 	fetchAllowed = func(_ *fetchPolicy, host string, a netip.Addr) bool { return f(host, a) }
-	t.Cleanup(func() { fetchAllowed = old })
+	fetchPortAllowed = func(*fetchPolicy, string, string) bool { return true } // test origins' ports
+	t.Cleanup(func() { fetchAllowed, fetchPortAllowed = old, oldPort })
+}
+
+// S5: 80 and 443, others only as a site_hosts entry names them.
+// NEGATIVE CONTROL: no port check in dial and the origin's port is reached.
+func TestFetchPorts(t *testing.T) {
+	p, err := newPolicy(FetchConf{SiteHosts: []string{"build.site.org:8443", "plain.site.org"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		host, port string
+		ok         bool
+	}{{"x.org", "443", true}, {"x.org", "80", true}, {"x.org", "22", false},
+		{"build.site.org", "8443", true}, {"build.site.org", "8080", false}, {"plain.site.org", "8443", false}} {
+		if fetchPortAllowed(p, c.host, c.port) != c.ok {
+			t.Errorf("%s:%s: want %v", c.host, c.port, c.ok)
+		}
+	}
+	for _, bad := range []string{"h.org:0", "h.org:65536", "h.org:08", "h.org:x", "10.0.0.1:80"} {
+		if _, err := newPolicy(FetchConf{SiteHosts: []string{bad}}); err == nil {
+			t.Errorf("%s taken", bad)
+		}
+	}
+	if !p.siteHosts["build.site.org"] {
+		t.Error("a site host with a port is not a site host")
+	}
+	if _, err := p.dial(context.Background(), "tcp", "127.0.0.1:22"); err == nil || !errors.Is(err, errNotAllowed) || !strings.Contains(err.Error(), "port 22") {
+		t.Errorf("dial to port 22: %v", err)
+	}
 }
 
 func anyAddr(t *testing.T) { allow(t, func(string, netip.Addr) bool { return true }) }
