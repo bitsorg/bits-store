@@ -235,3 +235,29 @@ func TestFromOlderLayouts(t *testing.T) {
 		y.Close()
 	}
 }
+
+// S16: an object the service deletes while a listing that named it runs does not come back.
+// NEGATIVE CONTROL: no deletedSince case and "deleted" is inserted as missing.
+func TestADeleteDuringTheListingStaysDeleted(t *testing.T) {
+	x, _ := open(t)
+	t0 := time.Now().Add(-time.Hour)
+	x.Put(ctx, "b", Object{Key: "deleted", Size: 1, ETag: "e"}, t0)
+	start := time.Now()
+	d, err := x.Verify(ctx, "b", start, func(add func(Object) error) error {
+		add(Object{Key: "deleted", Size: 1, ETag: "e"}) // listed, then deleted by the service
+		x.Forget(ctx, "b", "deleted", "e")
+		add(Object{Key: "replaced", Size: 1, ETag: "new"}) // another ETag than the one deleted
+		x.Forget(ctx, "b", "replaced", "old")
+		return nil
+	})
+	if err != nil || has(t, x, "b", "deleted") || !has(t, x, "b", "replaced") || d.Missing != 1 {
+		t.Fatalf("drift %+v, %v; deleted indexed again: %v", d, err, has(t, x, "b", "deleted"))
+	}
+	if len(x.forgotten) != 2 {
+		t.Fatalf("forgotten %v", x.forgotten)
+	}
+	x.Verify(ctx, "b", time.Now().Add(time.Second), listing())
+	if len(x.forgotten) != 0 {
+		t.Fatalf("kept past a later listing: %v", x.forgotten)
+	}
+}

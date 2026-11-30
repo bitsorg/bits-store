@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -49,6 +50,15 @@ type Index struct {
 	db       *sql.DB
 	errors   atomic.Int64
 	readOnly bool // OpenReadOnly's
+
+	mu        sync.Mutex
+	forgotten map[[2]string]forgot // bucket and key -> deleted by the service, for Verify
+}
+
+// forgot is an object the service deleted: a listing begun before may still name it.
+type forgot struct {
+	etag string
+	at   time.Time
 }
 
 // schemaVersion is the tables' layout: a file of another is migrated or dropped (migrate).
@@ -230,8 +240,22 @@ func (x *Index) Forget(ctx context.Context, bucket, key, etag string) error {
 	if x.readOnly {
 		return nil
 	}
+	x.mu.Lock()
+	if x.forgotten == nil {
+		x.forgotten = map[[2]string]forgot{}
+	}
+	x.forgotten[[2]string{bucket, key}] = forgot{etag, time.Now()}
+	x.mu.Unlock()
 	_, err := x.db.ExecContext(ctx, `DELETE FROM objects WHERE bucket = ? AND key = ? AND etag = ?`, bucket, key, etag)
 	return err
+}
+
+// deletedSince reports whether the service deleted the object (that ETag) at or after start.
+func (x *Index) deletedSince(bucket, key, etag string, start time.Time) bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	f, ok := x.forgotten[[2]string{bucket, key}]
+	return ok && f.etag == etag && !f.at.Before(start)
 }
 
 // Get returns the bucket's row of a key; ok is false when there is none.
@@ -307,6 +331,8 @@ func (x *Index) Verify(ctx context.Context, bucket string, start time.Time,
 			switch {
 			case err == nil && seen >= ms(start):
 				continue // written by the service during this listing
+			case err == sql.ErrNoRows && x.deletedSince(bucket, o.Key, o.ETag, start):
+				continue // listed before the service deleted it
 			case err == sql.ErrNoRows:
 				d.Missing++
 				_, err = tx.ExecContext(ctx, `INSERT INTO objects (bucket, key, size, etag, mtime, seen)
@@ -344,6 +370,13 @@ func (x *Index) Verify(ctx context.Context, bucket string, start time.Time,
 		return d, err
 	}
 	d.Extra, _ = r.RowsAffected()
+	x.mu.Lock()
+	for k, f := range x.forgotten { // a listing begun later does not name these
+		if k[0] == bucket && f.at.Before(start) {
+			delete(x.forgotten, k)
+		}
+	}
+	x.mu.Unlock()
 	_, err = x.db.ExecContext(ctx, `INSERT INTO verified (bucket, at, missing, changed, extra) VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT (bucket) DO UPDATE SET at = excluded.at, missing = excluded.missing,
 		changed = excluded.changed, extra = excluded.extra`, bucket, ms(start), d.Missing, d.Changed, d.Extra)
