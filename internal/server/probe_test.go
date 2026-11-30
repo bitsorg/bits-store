@@ -61,8 +61,8 @@ func TestHealthSaysWhichVolumesFailAndLogsWhyOnce(t *testing.T) {
 		probed(t, s)
 	}
 	c, body := health()
-	if c != 503 || !strings.Contains(body, "volumes failing: s3") || strings.Contains(body, "InvalidAccessKeyId") {
-		t.Fatalf("a failing volume: %d %q, want 503 naming it, the reason only in the log", c, body)
+	if c != 503 || !strings.Contains(body, "volumes failing: 1") || strings.Contains(body, "s3") || strings.Contains(body, "InvalidAccessKeyId") {
+		t.Fatalf("a failing volume: %d %q, want 503 counting it, its name and reason only in the log", c, body)
 	}
 	if n := strings.Count(logged.String(), "InvalidAccessKeyId"); n != 1 {
 		t.Fatalf("the reason logged %d times, want once:\n%s", n, logged.String())

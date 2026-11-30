@@ -379,9 +379,9 @@ Design: bits-services ADR 0004. One static Go binary: `make build`, `make test`.
   environment its volumes name; for a site CA, mount it and set
   `SSL_CERT_FILE`. `bits-store -health URL` is its health check; the image checks
   port 8098, so a `listen` on another port needs the health check changed too.
-  `/health` answers `503` naming the volumes whose bucket its keys could not list at
+  `/health` answers `503` counting the volumes whose bucket its keys could not list at
   the last probe (at most a minute old, never waited for; a start or reload probes at
-  once, and answers `ok` until that probe ends); why is logged, once per change, and
+  once, and answers `ok` until that probe ends); which and why are logged, once per change, and
   `/health` is never in the access log.
 - `go test -run TestS3 ./internal/server` runs reads and writes against a real S3
   endpoint when `BITS_STORE_S3IT_*` is set (see `internal/server/s3_test.go`).

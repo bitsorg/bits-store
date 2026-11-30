@@ -171,8 +171,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) (code int, t *tok
 	// The path exactly as sent, never Go's decoded r.URL.Path (docs/TOKEN.md).
 	p, rawQuery, _ := strings.Cut(r.RequestURI, "?")
 	if p == "/health" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
-		if bad := s.failingVolumes(s.now()); len(bad) > 0 { // why: in the log, not to anyone
-			http.Error(w, "volumes failing: "+strings.Join(bad, ", "), http.StatusServiceUnavailable)
+		if bad := s.failingVolumes(s.now()); len(bad) > 0 { // which and why: in the log, not to anyone
+			http.Error(w, fmt.Sprintf("volumes failing: %d (see the log)", len(bad)), http.StatusServiceUnavailable)
 			return http.StatusServiceUnavailable, nil, p
 		}
 		fmt.Fprintln(w, "ok")
