@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/net/publicsuffix"
 )
 
 const defaultDaily = 100 // fetches a day from untrusted domains, per subject and per domain
@@ -97,14 +99,16 @@ func (p *fetchPolicy) isTrusted(host string) bool {
 	return false
 }
 
-// domainOf is what a domain's budget counts: an address as is, else the last two
-// labels (a.example.org and b.example.org share one).
+// domainOf is what a domain's budget counts: an address as is, else the registrable
+// domain (a.example.org and b.example.org share one; a.github.io and b.github.io not).
 func domainOf(host string) string {
 	if _, err := netip.ParseAddr(host); err == nil {
 		return host
 	}
-	labels := strings.Split(host, ".")
-	return strings.Join(labels[max(0, len(labels)-2):], ".")
+	if d, err := publicsuffix.EffectiveTLDPlusOne(host); err == nil {
+		return d
+	}
+	return host // a public suffix itself, or no dot
 }
 
 // client resolves each host itself and connects only to the addresses it allows,

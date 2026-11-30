@@ -474,7 +474,8 @@ func TestFetchAllowed(t *testing.T) {
 		(&fetchPolicy{trusted: []string{"github.com"}}).isTrusted("notgithub.com") {
 		t.Error("trusted domains not matched by whole labels")
 	}
-	if domainOf("a.b.example.org") != "example.org" || domainOf("127.0.0.1") != "127.0.0.1" {
+	if domainOf("a.b.example.org") != "example.org" || domainOf("127.0.0.1") != "127.0.0.1" ||
+		domainOf("a.github.io") != "a.github.io" || domainOf("x.bbc.co.uk") != "bbc.co.uk" {
 		t.Error("domainOf")
 	}
 }
@@ -686,6 +687,13 @@ func TestFetchBudgets(t *testing.T) {
 	}
 	if !charge("a", now) || !charge("b", now) || charge("c", now) {
 		t.Error("the domain's budget not shared")
+	}
+	// S9: one subject spends at most half a domain's day.
+	// NEGATIVE CONTROL: no bySubDomain check and "a" takes all four.
+	p.perDomain = 4
+	tomorrow := now.Add(48 * time.Hour)
+	if !charge("a", tomorrow) || !charge("a", tomorrow) || charge("a", tomorrow) || !charge("b", tomorrow) {
+		t.Error("one subject spent more than half a domain's day")
 	}
 	if !charge("c", now.Add(24*time.Hour)) {
 		t.Error("the budget not renewed the next day")

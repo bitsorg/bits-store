@@ -151,7 +151,9 @@ Design: bits-services ADR 0004. One static Go binary: `make build`, `make test`.
   otherwise. bits-store resolves each host itself and checks every address it
   connects to, redirects included. Domains outside `trusted` have a daily budget per
   token subject and per domain (`untrusted_per_subject`, `untrusted_per_domain`,
-  default 100 fetches); a spent one answers `429` until midnight UTC. 16 fetches at
+  default 100 fetches; a domain is the registrable one, `a.github.io` apart from
+  `b.github.io`, and one subject spends at most half a domain's); a spent one
+  answers `429` until midnight UTC. A failed fetch counts too: it asked upstream. 16 fetches at
   once, 4 per subject; each buffers one part (16 MiB at the default `max_size`).
   Every fetch is logged with its asker, bytes and time.
 - The index (`-data <dir>`, its `index.db`; none: no index): what each bucket of a

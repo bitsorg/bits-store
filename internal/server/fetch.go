@@ -69,7 +69,8 @@ type fetchTable struct {
 	m               map[string]*fetchJob
 	day             string
 	bySub, byDomain map[string]int
-	waiting         atomic.Int32 // pypi files waiting for room
+	bySubDomain     map[[2]string]int // one subject may spend half a domain's day
+	waiting         atomic.Int32      // pypi files waiting for room
 }
 
 // join returns the key's running or failed fetch, or a new one (fresh true):
@@ -101,13 +102,16 @@ func (ft *fetchTable) join(k, sub, domain string, budget *fetchPolicy, now time.
 	}
 	if budget != nil {
 		if day := now.UTC().Format(time.DateOnly); day != ft.day {
-			ft.day, ft.bySub, ft.byDomain = day, map[string]int{}, map[string]int{}
+			ft.day, ft.bySub, ft.byDomain, ft.bySubDomain = day, map[string]int{}, map[string]int{}, map[[2]string]int{}
 		}
-		if ft.bySub[sub] >= budget.perSubject || ft.byDomain[domain] >= budget.perDomain {
+		sd := [2]string{sub, domain}
+		if ft.bySub[sub] >= budget.perSubject || ft.byDomain[domain] >= budget.perDomain ||
+			ft.bySubDomain[sd] >= max(1, budget.perDomain/2) {
 			return nil, false, errThrottled
 		}
 		ft.bySub[sub]++
 		ft.byDomain[domain]++
+		ft.bySubDomain[sd]++
 	}
 	j := &fetchJob{sub: sub, done: make(chan struct{})}
 	ft.m[k] = j
