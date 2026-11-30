@@ -42,7 +42,7 @@ type crateIndexCache struct {
 	mu   sync.Mutex
 	m    map[string]*crateIndexFile
 	size int
-	busy map[string]chan struct{} // files being fetched: others wait for them
+	busy map[string]*flight[[]byte] // files being fetched: others take their answer
 }
 
 // file is the index's file at path (config.json, or a crate's), errNoProject when
@@ -55,29 +55,34 @@ func (c *crateIndexCache) file(ctx context.Context, client *http.Client, index, 
 		c.mu.Unlock()
 		return old.body, nil
 	}
-	if ch := c.busy[k]; ch != nil {
+	if f := c.busy[k]; f != nil {
 		c.mu.Unlock()
 		select {
-		case <-ch:
-			return c.file(ctx, client, index, path, now)
+		case <-f.done:
+			return f.val, f.err
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
 	}
 	if c.busy == nil {
-		c.busy = map[string]chan struct{}{}
+		c.busy = map[string]*flight[[]byte]{}
 	}
-	ch := make(chan struct{})
-	c.busy[k] = ch
+	f := &flight[[]byte]{done: make(chan struct{})}
+	c.busy[k] = f
 	c.mu.Unlock()
-	body, err := fetchCrateIndex(ctx, client, strings.TrimSuffix(index, "/")+"/"+path)
+	defer func() { // after a panic too
+		c.mu.Lock()
+		if !f.set {
+			f.err = errUnfinished
+		}
+		delete(c.busy, k)
+		close(f.done)
+		c.mu.Unlock()
+	}()
+	body, err := fetchCrateIndex(context.WithoutCancel(ctx), client, strings.TrimSuffix(index, "/")+"/"+path) // for the others too
 	c.mu.Lock()
-	delete(c.busy, k)
-	close(ch)
-	c.mu.Unlock()
 	switch {
 	case err == nil:
-		c.mu.Lock()
 		if c.m == nil || len(c.m) >= maxCrateIndexFiles || c.size+len(body) > maxCrateIndexSize {
 			c.m, c.size = map[string]*crateIndexFile{}, 0 // simple bound: start over
 		}
@@ -86,12 +91,12 @@ func (c *crateIndexCache) file(ctx context.Context, client *http.Client, index, 
 		}
 		c.m[k] = &crateIndexFile{now, body}
 		c.size += len(body)
-		c.mu.Unlock()
-		return body, nil
 	case old != nil && !errors.Is(err, errNoProject):
-		return old.body, nil // the index down: the file as it was
+		body, err = old.body, nil // the index down: the file as it was
 	}
-	return nil, err
+	f.val, f.err, f.set = body, err, true
+	c.mu.Unlock()
+	return body, err
 }
 
 func fetchCrateIndex(ctx context.Context, client *http.Client, u string) ([]byte, error) {

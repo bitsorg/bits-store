@@ -341,6 +341,37 @@ func TestAPageIsFetchedOnceAndTheCacheBounded(t *testing.T) {
 	if hits.Load() != 1 || c.size <= 0 {
 		t.Fatalf("%d fetches, size %d", hits.Load(), c.size)
 	}
+	// a failing index: the waiters take the one fetch's error
+	hits.Store(0)
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		time.Sleep(50 * time.Millisecond)
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer down.Close()
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := c.page(context.Background(), down.Client(), down.URL, "p", now); err == nil {
+				t.Error("no error")
+			}
+		}()
+	}
+	wg.Wait()
+	if hits.Load() != 1 {
+		t.Fatalf("a failing index asked %d times", hits.Load())
+	}
+	// a fetch that panics does not leave its page waiting for good
+	func() {
+		defer func() { recover() }()
+		c.page(context.Background(), nil, down.URL+"/x", "p", now)
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := c.page(ctx, down.Client(), down.URL+"/x", "p", now); err == nil || ctx.Err() != nil {
+		t.Fatalf("after a panic: %v", err)
+	}
 	c.size = maxPagesSize // full: the next page starts the cache over
 	if _, err := c.page(context.Background(), idx.Client(), idx.URL, "q", now); err != nil || len(c.m) != 1 || c.size >= maxPagesSize {
 		t.Fatalf("not bounded by size: %d pages, %d bytes, %v", len(c.m), c.size, err)

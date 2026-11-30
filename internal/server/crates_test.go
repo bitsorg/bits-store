@@ -149,6 +149,26 @@ func TestAnIndexFileIsFetchedOnceAndTheCacheBounded(t *testing.T) {
 	if hits.Load() != 1 || c.size <= 0 {
 		t.Fatalf("%d fetches, size %d", hits.Load(), c.size)
 	}
+	hits.Store(0)
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		time.Sleep(50 * time.Millisecond)
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer down.Close()
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := c.file(context.Background(), down.Client(), down.URL, "c/c", now); err == nil {
+				t.Error("no error")
+			}
+		}()
+	}
+	wg.Wait()
+	if hits.Load() != 1 {
+		t.Fatalf("a failing index asked %d times", hits.Load())
+	}
 	c.size = maxCrateIndexSize
 	if _, err := c.file(context.Background(), idx.Client(), idx.URL, "d/d", now); err != nil || len(c.m) != 1 {
 		t.Fatalf("not bounded by size: %d files, %v", len(c.m), err)

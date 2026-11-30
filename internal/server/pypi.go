@@ -52,13 +52,24 @@ type pyPage struct {
 	size  int // about, in bytes
 }
 
+// flight is one fetch that others wait for: val and err are set before done closes.
+type flight[T any] struct {
+	done chan struct{}
+	val  T
+	err  error
+	set  bool
+}
+
+// errUnfinished ends a flight whose fetch panicked.
+var errUnfinished = errors.New("the fetch did not finish")
+
 // pageCache keeps the index's pages: a fresh one for pageTTL, an older one when
 // the index cannot answer. A reload shares it. One fetch of a page at a time.
 type pageCache struct {
 	mu   sync.Mutex
 	m    map[string]*pyPage
 	size int
-	busy map[string]chan struct{} // pages being fetched: others wait for them
+	busy map[string]*flight[*pyPage] // pages being fetched: others take their answer
 }
 
 func (c *pageCache) page(ctx context.Context, client *http.Client, index, project string, now time.Time) (*pyPage, error) {
@@ -69,29 +80,35 @@ func (c *pageCache) page(ctx context.Context, client *http.Client, index, projec
 		c.mu.Unlock()
 		return old, nil
 	}
-	if ch := c.busy[k]; ch != nil {
+	if f := c.busy[k]; f != nil {
 		c.mu.Unlock()
 		select {
-		case <-ch:
-			return c.page(ctx, client, index, project, now)
+		case <-f.done:
+			return f.val, f.err
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
 	}
 	if c.busy == nil {
-		c.busy = map[string]chan struct{}{}
+		c.busy = map[string]*flight[*pyPage]{}
 	}
-	ch := make(chan struct{})
-	c.busy[k] = ch
+	f := &flight[*pyPage]{done: make(chan struct{})}
+	c.busy[k] = f
 	c.mu.Unlock()
-	p, err := fetchPage(ctx, client, index, project, now)
+	defer func() { // after a panic too
+		c.mu.Lock()
+		if !f.set {
+			f.err = errUnfinished
+		}
+		delete(c.busy, k)
+		close(f.done)
+		c.mu.Unlock()
+	}()
+	p, err := fetchPage(context.WithoutCancel(ctx), client, index, project, now) // for the others too
+	failed, stale := err, err != nil && old != nil && !errors.Is(err, errNoProject)
 	c.mu.Lock()
-	delete(c.busy, k)
-	close(ch)
-	c.mu.Unlock()
 	switch {
 	case err == nil:
-		c.mu.Lock()
 		if c.m == nil || len(c.m) >= maxPages || c.size+p.size > maxPagesSize {
 			c.m, c.size = map[string]*pyPage{}, 0 // simple bound: start over
 		}
@@ -100,13 +117,15 @@ func (c *pageCache) page(ctx context.Context, client *http.Client, index, projec
 		}
 		c.m[k] = p
 		c.size += p.size
-		c.mu.Unlock()
-		return p, nil
-	case old != nil && !errors.Is(err, errNoProject):
-		log.Printf("pypi page %s: %v; the one of %s served", project, err, old.at.UTC().Format(time.RFC3339))
-		return old, nil
+	case stale:
+		p, err = old, nil
 	}
-	return nil, err
+	f.val, f.err, f.set = p, err, true
+	c.mu.Unlock()
+	if stale {
+		log.Printf("pypi page %s: %v; the one of %s served", project, failed, old.at.UTC().Format(time.RFC3339))
+	}
+	return p, err
 }
 
 func fetchPage(ctx context.Context, client *http.Client, index, project string, now time.Time) (*pyPage, error) {
