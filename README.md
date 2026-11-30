@@ -250,7 +250,9 @@ Design: bits-services ADR 0004. One static Go binary: `make build`, `make test`.
   One a restart stopped, or that could not start (said in its log), may be applied
   again. Its lines
   go to `<id>.log` (`GET /_admin/gc/log?id=<id>`, the last MiB); its summary records
-  who, when and `-gc-apply`'s code. A file deleted by the service (an apply, `PUT
+  who, when and `-gc-apply`'s code. The service deletes no file of a folder an upload
+  holds (the apply keeps it, a delete answers `409 busy`), and a delete asks the
+  manifests with that hold. A file deleted by the service (an apply, `PUT
   /_admin/delete`) leaves its index at once; `-gc-apply` on the host leaves that to the
   next listing.
 - `GET /_admin/fills?since=<YYYY-MM-DD>`: the fetches from upstream since that day (30

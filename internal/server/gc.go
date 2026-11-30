@@ -525,6 +525,11 @@ func (s *Server) ApplyGC(ctx context.Context, plans []*GCPlan, o GCOptions, name
 			keep(e, "read since planned")
 			continue
 		}
+		dir := path.Dir(e.Key) + "/" // its folder, as an upload leases it: none lands meanwhile
+		if !s.uploads.lease(p.bucket, dir, s.now()) {
+			keep(e, "an upload to its folder is under way")
+			continue
+		}
 		st := s.stores[p.Volume]
 		octx, cancel := context.WithTimeout(ctx, time.Minute)
 		fi, found, err := st.Stat(octx, e.Key)
@@ -532,6 +537,7 @@ func (s *Server) ApplyGC(ctx context.Context, plans []*GCPlan, o GCOptions, name
 			err = st.Remove(octx, e.Key)
 		}
 		cancel()
+		s.uploads.release(p.bucket, dir)
 		switch {
 		case err != nil:
 			keep(e, "not deleted: "+err.Error())

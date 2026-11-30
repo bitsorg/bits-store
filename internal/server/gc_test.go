@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -440,6 +441,12 @@ func TestGCApply(t *testing.T) {
 	if code, out := apply(nil); code != 0 || !m.has(gone) {
 		t.Fatalf("no plan now, yet deleted: %d %s", code, out)
 	}
+	held := path.Dir(gone) + "/" // an upload to its folder under way: kept
+	s.uploads.lease(s.place["s3"], held, s.now())
+	if _, out := apply(mustPlan(t, s, o)); !m.has(gone) || !strings.Contains(out, "an upload to its folder") {
+		t.Fatalf("deleted under an upload's lease: %s", out)
+	}
+	s.uploads.release(s.place["s3"], held)
 	if code, out := apply(mustPlan(t, s, o)); code != 0 || m.has(gone) ||
 		!strings.Contains(out, "1 deleted (3.0 B), 3 kept, of the 4") || !strings.Contains(out, "not as planned in the index") {
 		t.Fatalf("exit %d: %s", code, out)

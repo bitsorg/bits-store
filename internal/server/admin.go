@@ -924,7 +924,12 @@ func (s *Server) adminDelete(w http.ResponseWriter, r *http.Request, t *token.To
 	case o.ETag != req.ETag:
 		return failMsg(w, http.StatusConflict, "changed since seen")
 	}
-	if b.Gate == "" { // a gated binding's builds no manifest lists
+	dir := path.Dir(req.Key) + "/" // its folder, as an upload leases it
+	if !s.uploads.lease(bucket, dir, s.now()) {
+		return failMsg(w, http.StatusConflict, "busy")
+	}
+	defer s.uploads.release(bucket, dir)
+	if b.Gate == "" { // a gated binding's builds no manifest lists; asked with the lease held
 		var mans []string
 		for _, m := range s.bindings {
 			if m.Format == "manifests" && s.place[m.Volume] == bucket && !s.stores[m.Volume].Anonymous() {
@@ -942,11 +947,6 @@ func (s *Server) adminDelete(w http.ResponseWriter, r *http.Request, t *token.To
 			return failMsg(w, http.StatusConflict, "a manifest lists it")
 		}
 	}
-	dir := path.Dir(req.Key) + "/" // its folder, as an upload leases it
-	if !s.uploads.lease(bucket, dir, s.now()) {
-		return failMsg(w, http.StatusConflict, "busy")
-	}
-	defer s.uploads.release(bucket, dir)
 	st := s.stores[volume]
 	sctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
