@@ -47,6 +47,7 @@ type memStore struct {
 	got        int    // Get calls
 	getFailsOn string // Get of this key fails
 	afterList  func() // runs once a listing is taken, before it is returned
+	onRemove   func() // runs at each Remove
 	mpSeq      int
 }
 
@@ -251,6 +252,9 @@ func (m *memStore) Probe(context.Context) error {
 }
 
 func (m *memStore) Remove(_ context.Context, key string) error {
+	if f := m.onRemove; f != nil {
+		f()
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.objs, key)

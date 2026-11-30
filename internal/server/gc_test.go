@@ -580,3 +580,21 @@ func TestUnreadNames(t *testing.T) {
 		t.Fatalf("one: %q", got)
 	}
 }
+
+// A file deleted as a reload stops the apply leaves the index too.
+func TestGCApplyStoppedAtADeleteForgetsIt(t *testing.T) {
+	s, m, _, _ := gcSetup(t)
+	o := GCOptions{Grace: 7 * 24 * time.Hour, Max: 0.25}
+	file := filepath.Join(t.TempDir(), "plan.json")
+	gone := "TT/el9/store/bb/bb22/b-1-1.el9.tar.gz"
+	if err := writeGCFile(file, mustPlan(t, s, o), o, s.now()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancelCause(context.Background())
+	m.onRemove = func() { stop(errors.New("the configuration was reloaded")) }
+	var out strings.Builder
+	s.ApplyGC(ctx, mustPlan(t, s, o), o, file, &out)
+	if _, indexed := indexed(t, s, "s3", gone); m.has(gone) || indexed {
+		t.Fatalf("not deleted, or still indexed: %s", out.String())
+	}
+}
