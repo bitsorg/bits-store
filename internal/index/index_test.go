@@ -261,3 +261,42 @@ func TestADeleteDuringTheListingStaysDeleted(t *testing.T) {
 		t.Fatalf("kept past a later listing: %v", x.forgotten)
 	}
 }
+
+// A scan holds no lookup or write back: they have connections of their own.
+func TestAScanHoldsUpNoLookup(t *testing.T) {
+	x, _ := open(t)
+	now := time.Now()
+	for _, k := range []string{"a/1", "a/2"} {
+		if err := x.Put(ctx, "b", Object{Key: k, Size: 1, ETag: "e", Mtime: now}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	during := make(chan error, 1)
+	err := x.Each(ctx, "b", "a", func(o Object) {
+		if o.Key != "a/1" {
+			return
+		}
+		go func() {
+			if err := x.Put(ctx, "b", Object{Key: "c/1", Size: 1, ETag: "e", Mtime: now}, now); err != nil {
+				during <- err
+				return
+			}
+			_, ok, err := x.Get(ctx, "b", "c/1")
+			if err == nil && !ok {
+				err = errors.New("a row just written not found")
+			}
+			during <- err
+		}()
+		select {
+		case err := <-during:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("a write and a lookup waited on the scan")
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

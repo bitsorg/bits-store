@@ -45,9 +45,11 @@ type Drift struct {
 	Missing, Changed, Extra int64 // listed, not indexed; listed otherwise; indexed, not listed
 }
 
-// Index is safe for concurrent use: one connection, so its writes never wait on a lock.
+// Index is safe for concurrent use: one connection writes, so its writes never wait
+// on a lock; a few others read lookups and scans, which then never wait on a scan.
 type Index struct {
 	db       *sql.DB
+	rdb      *sql.DB // Get, Each, Search
 	errors   atomic.Int64
 	readOnly bool // OpenReadOnly's
 
@@ -131,8 +133,17 @@ func Open(path string) (*Index, error) {
 		db.Close()
 		return nil, fmt.Errorf("index %s: %v", path, err)
 	}
-	return &Index{db: db}, nil
+	rdb, err := sql.Open("sqlite", "file:"+(&url.URL{Path: path}).EscapedPath()+
+		"?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)")
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	rdb.SetMaxOpenConns(readConns)
+	return &Index{db: db, rdb: rdb}, nil
 }
+
+const readConns = 4 // connections reading at once
 
 // OpenReadOnly opens the index file at path for reading only, as another process
 // (bits-store -gc) does beside the service: never created, migrated or written.
@@ -151,7 +162,7 @@ func OpenReadOnly(path string) (*Index, error) {
 		db.Close()
 		return nil, fmt.Errorf("index %s: layout %d, not this release's %d (%v): run the service first", path, v, schemaVersion, err)
 	}
-	return &Index{db: db, readOnly: true}, nil
+	return &Index{db: db, rdb: db, readOnly: true}, nil
 }
 
 // migrate makes the file's tables those of schemaVersion, in one transaction: a
@@ -214,7 +225,12 @@ func (x *Index) ReadsSince(ctx context.Context) (time.Time, error) {
 	return time.UnixMilli(n), err
 }
 
-func (x *Index) Close() error { return x.db.Close() }
+func (x *Index) Close() error {
+	if x.rdb != x.db {
+		x.rdb.Close()
+	}
+	return x.db.Close()
+}
 
 // Errors is how many writes of the service failed to reach the index.
 func (x *Index) Errors() int64 { return x.errors.Load() }
@@ -263,7 +279,7 @@ func (x *Index) Get(ctx context.Context, bucket, key string) (o Object, ok bool,
 	var mtime int64
 	var sha sql.NullString
 	var readAt int64
-	err = x.db.QueryRowContext(ctx, `SELECT size, etag, mtime, sha256, grp, reads, read_at, origin, sub FROM objects
+	err = x.rdb.QueryRowContext(ctx, `SELECT size, etag, mtime, sha256, grp, reads, read_at, origin, sub FROM objects
 		WHERE bucket = ? AND key = ?`, bucket, key).Scan(&o.Size, &o.ETag, &mtime, &sha, &o.Grp, &o.Reads, &readAt, &o.Origin, &o.Sub)
 	if err == sql.ErrNoRows {
 		return Object{}, false, nil

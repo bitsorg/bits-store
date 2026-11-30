@@ -302,7 +302,7 @@ func (x *Index) Search(ctx context.Context, bucket, prefix, after, order string,
 	if max <= 0 {
 		max = -1 // SQLite: no limit
 	}
-	rows, err := x.db.QueryContext(ctx, `SELECT o.key, o.size, o.etag, o.mtime, coalesce(o.sha256, ''), o.reads,
+	rows, err := x.rdb.QueryContext(ctx, `SELECT o.key, o.size, o.etag, o.mtime, coalesce(o.sha256, ''), o.reads,
 		o.read_at, o.grp, o.origin, o.sub, coalesce(m.kind, '') FROM objects o
 		LEFT JOIN manifests m ON m.bucket = o.bucket AND m.key = o.key
 		WHERE o.bucket = ?`+where+` ORDER BY `+orders[order]+` LIMIT ?`, append(args, max)...)
@@ -380,7 +380,7 @@ func (x *Index) Each(ctx context.Context, bucket, prefix string, fn func(Object)
 	if prefix != "" {
 		q, args = " AND key >= ? AND key < ?", []any{bucket, prefix + "/", prefix + "0"}
 	}
-	rows, err := x.db.QueryContext(ctx, `SELECT key, size, etag, mtime, reads, read_at, grp FROM objects
+	rows, err := x.rdb.QueryContext(ctx, `SELECT key, size, etag, mtime, reads, read_at, grp FROM objects
 		WHERE bucket = ?`+q+` ORDER BY key`, args...)
 	if err != nil {
 		return err
