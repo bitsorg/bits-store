@@ -269,8 +269,8 @@ func (s *Server) gcRefused(ctx context.Context, bucket, volume string, mans []st
 	if why, err := s.listedLately(ctx, bucket); why != "" || err != nil {
 		return why, err
 	}
-	if n, err := s.index.Unread(ctx, bucket); err != nil || n > 0 {
-		return fmt.Sprintf("%d manifests could not be read, or not all of their packages", n), err
+	if n, some, err := s.index.Unread(ctx, bucket); err != nil || n > 0 {
+		return fmt.Sprintf("%d manifests could not be read, or not all of their packages: %s", n, unreadNames(n, some)), err
 	}
 	for _, p := range mans {
 		todo, err := s.index.ManifestsToRead(ctx, bucket, p, keys, s.now(), 1)
@@ -570,11 +570,19 @@ func (s *Server) ApplyGC(ctx context.Context, plans []*GCPlan, o GCOptions, name
 	return code
 }
 
+// unreadNames names the first unread manifests, and how many more.
+func unreadNames(n int, some []string) string {
+	if n > len(some) {
+		return fmt.Sprintf("%s and %d more", strings.Join(some, ", "), n-len(some))
+	}
+	return strings.Join(some, ", ")
+}
+
 // gcChanged says why the plan's bucket may no longer be swept now ("" when it may):
 // manifests not all read (a BOM new since the plan, say).
 func (s *Server) gcChanged(ctx context.Context, p *GCPlan) (string, error) {
-	if n, err := s.index.Unread(ctx, p.bucket); err != nil || n > 0 {
-		return fmt.Sprintf("%d manifests could not be read", n), err
+	if n, some, err := s.index.Unread(ctx, p.bucket); err != nil || n > 0 {
+		return fmt.Sprintf("%d manifests could not be read: %s", n, unreadNames(n, some)), err
 	}
 	for _, m := range p.mans {
 		todo, err := s.index.ManifestsToRead(ctx, p.bucket, m, s.manifestKeys.IDs(), s.now(), 1)

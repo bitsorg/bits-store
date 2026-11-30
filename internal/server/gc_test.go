@@ -125,8 +125,8 @@ func TestGCRefuses(t *testing.T) {
 	s.verifyDue(context.Background(), map[string]time.Time{})
 	m.getFailsOn = "MM/release_x-1/a.el9.json"
 	s.readManifests(context.Background())
-	if p := plan(); !strings.Contains(p.Refused, "could not be read") {
-		t.Fatalf("an unread manifest: %q", p.Refused)
+	if p := plan(); !strings.Contains(p.Refused, "could not be read, or not all of their packages: MM/release_x-1/a.el9.json") {
+		t.Fatalf("an unread manifest, named: %q", p.Refused)
 	}
 }
 
@@ -570,4 +570,13 @@ func mustPlan(t *testing.T, s *Server, o GCOptions) []*GCPlan {
 		t.Fatalf("%v %v", plans, err)
 	}
 	return plans
+}
+
+func TestUnreadNames(t *testing.T) {
+	if got := unreadNames(5, []string{"a", "b", "c"}); got != "a, b, c and 2 more" {
+		t.Fatalf("five: %q", got)
+	}
+	if got := unreadNames(1, []string{"a"}); got != "a" {
+		t.Fatalf("one: %q", got)
+	}
 }

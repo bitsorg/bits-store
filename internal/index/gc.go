@@ -35,11 +35,25 @@ func (x *Index) Commons(ctx context.Context, bucket, keys string) (map[string]Co
 }
 
 // Unread is how many of the bucket's manifests could not be read, or were read
-// with packages skipped (not objects, or hashes not strings).
-func (x *Index) Unread(ctx context.Context, bucket string) (n int, err error) {
-	err = x.db.QueryRowContext(ctx, `SELECT count(*) FROM manifests WHERE bucket = ? AND (kind = ? OR skipped > 0)`,
-		bucket, KindUnread).Scan(&n)
-	return n, err
+// with packages skipped (not objects, or hashes not strings), and the first few.
+func (x *Index) Unread(ctx context.Context, bucket string) (n int, some []string, err error) {
+	const where = ` FROM manifests WHERE bucket = ? AND (kind = ? OR skipped > 0)`
+	if err = x.db.QueryRowContext(ctx, `SELECT count(*)`+where, bucket, KindUnread).Scan(&n); err != nil || n == 0 {
+		return n, nil, err
+	}
+	rows, err := x.db.QueryContext(ctx, `SELECT key`+where+` ORDER BY key LIMIT 3`, bucket, KindUnread)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			return 0, nil, err
+		}
+		some = append(some, k)
+	}
+	return n, some, rows.Err()
 }
 
 // Strays lists the bucket's common-manifest-*.json objects not read as common
