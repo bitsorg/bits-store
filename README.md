@@ -86,7 +86,8 @@ Design: bits-services ADR 0004. One static Go binary: `make build`, `make test`.
   (`https://bits:<token>@host/pypi/simple`). `GET <prefix>/simple/<project>/` (the
   name as PEP 503 normalises it; `Accept: application/vnd.pypi.simple.v1+json`, else
   `406`) answers the index's page,
-  asked again after 10 minutes and served as last read while the index cannot answer;
+  asked again after 10 minutes (once, however many ask; the pages kept are bounded,
+  256 MiB) and served as last read while the index cannot answer;
   its files with a SHA-256 link to `<prefix>/files/<project>/<sha256>/<file>` (a wheel, or
   an sdist in any archive pip unpacks: `.zip`, `.tar`, `.tar.gz`, `.tgz`, `.tar.bz2`, `.tbz`,
   `.tar.xz`, `.txz`, `.tlz`, `.tar.lz`, `.tar.lzma`). A file

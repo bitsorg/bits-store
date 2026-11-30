@@ -3,6 +3,7 @@
 package server
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -309,5 +311,38 @@ func TestPyPIPublic(t *testing.T) {
 	}
 	if w := do(s, "GET", link, pip); w.Code != 302 || w.Header().Get("Location") != "https://s3.example.org/bits/"+key {
 		t.Fatalf("then from the store, by its plain URL: %d %v", w.Code, w.Header())
+	}
+}
+
+// S11: one fetch of a stale page however many ask; the cache bounded by size too.
+// NEGATIVE CONTROL: no busy map and every asker fetches the page.
+func TestAPageIsFetchedOnceAndTheCacheBounded(t *testing.T) {
+	var hits atomic.Int32
+	idx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		time.Sleep(50 * time.Millisecond)
+		w.Header().Set("Content-Type", pypiJSON)
+		fmt.Fprintf(w, `{"files": [{"filename": "p-1.tar.gz", "url": "https://f.org/p-1.tar.gz", "hashes": {"sha256": %q}}]}`,
+			strings.Repeat("a", 64))
+	}))
+	defer idx.Close()
+	c, now := &pageCache{}, time.Now()
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if p, err := c.page(context.Background(), idx.Client(), idx.URL, "p", now); err != nil || len(p.files) != 1 {
+				t.Errorf("page: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if hits.Load() != 1 || c.size <= 0 {
+		t.Fatalf("%d fetches, size %d", hits.Load(), c.size)
+	}
+	c.size = maxPagesSize // full: the next page starts the cache over
+	if _, err := c.page(context.Background(), idx.Client(), idx.URL, "q", now); err != nil || len(c.m) != 1 || c.size >= maxPagesSize {
+		t.Fatalf("not bounded by size: %d pages, %d bytes, %v", len(c.m), c.size, err)
 	}
 }

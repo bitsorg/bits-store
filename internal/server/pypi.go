@@ -26,6 +26,7 @@ const (
 	pypiJSON     = "application/vnd.pypi.simple.v1+json"
 	pageTTL      = 10 * time.Minute // a page is asked of the index again after this
 	maxPages     = 5000             // pages kept
+	maxPagesSize = 256 << 20        // and their size, about: a large project's page is some MB
 	maxPageBytes = 64 << 20
 	pageTimeout  = 30 * time.Second
 
@@ -49,31 +50,57 @@ type pyFile struct {
 type pyPage struct {
 	at    time.Time
 	files []pyFile
+	size  int // about, in bytes
 }
 
 // pageCache keeps the index's pages: a fresh one for pageTTL, an older one when
-// the index cannot answer. A reload shares it.
+// the index cannot answer. A reload shares it. One fetch of a page at a time.
 type pageCache struct {
-	mu sync.Mutex
-	m  map[string]*pyPage
+	mu   sync.Mutex
+	m    map[string]*pyPage
+	size int
+	busy map[string]chan struct{} // pages being fetched: others wait for them
 }
 
 func (c *pageCache) page(ctx context.Context, client *http.Client, index, project string, now time.Time) (*pyPage, error) {
 	k := index + "\x00" + project
 	c.mu.Lock()
 	old := c.m[k]
-	c.mu.Unlock()
 	if old != nil && now.Sub(old.at) < pageTTL && !now.Before(old.at) {
+		c.mu.Unlock()
 		return old, nil
 	}
+	if ch := c.busy[k]; ch != nil {
+		c.mu.Unlock()
+		select {
+		case <-ch:
+			return c.page(ctx, client, index, project, now)
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if c.busy == nil {
+		c.busy = map[string]chan struct{}{}
+	}
+	ch := make(chan struct{})
+	c.busy[k] = ch
+	c.mu.Unlock()
 	p, err := fetchPage(ctx, client, index, project, now)
+	c.mu.Lock()
+	delete(c.busy, k)
+	close(ch)
+	c.mu.Unlock()
 	switch {
 	case err == nil:
 		c.mu.Lock()
-		if c.m == nil || len(c.m) >= maxPages {
-			c.m = map[string]*pyPage{}
+		if c.m == nil || len(c.m) >= maxPages || c.size+p.size > maxPagesSize {
+			c.m, c.size = map[string]*pyPage{}, 0 // simple bound: start over
+		}
+		if o := c.m[k]; o != nil {
+			c.size -= o.size
 		}
 		c.m[k] = p
+		c.size += p.size
 		c.mu.Unlock()
 		return p, nil
 	case old != nil && !errors.Is(err, errNoProject):
@@ -129,6 +156,7 @@ func fetchPage(ctx context.Context, client *http.Client, index, project string, 
 		}
 		abs.Fragment = ""
 		p.files = append(p.files, pyFile{f.Filename, abs.String(), f.Hashes["sha256"], f.RequiresPython, f.Yanked})
+		p.size += 200 + len(f.Filename) + len(p.files[len(p.files)-1].URL) + len(f.Yanked)
 	}
 	return p, nil
 }

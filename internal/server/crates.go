@@ -27,6 +27,7 @@ const (
 	cratesIndex        = "https://index.crates.io"
 	crateIndexTTL      = 5 * time.Minute // an index file is asked again after this
 	maxCrateIndexFiles = 20000           // index files kept
+	maxCrateIndexSize  = 256 << 20       // and their bytes
 	maxCrateIndexBytes = 16 << 20
 )
 
@@ -38,8 +39,10 @@ type crateIndexFile struct {
 // crateIndexCache keeps the index's files: a fresh one for crateIndexTTL, an older
 // one when the index cannot answer. A reload shares it.
 type crateIndexCache struct {
-	mu sync.Mutex
-	m  map[string]*crateIndexFile
+	mu   sync.Mutex
+	m    map[string]*crateIndexFile
+	size int
+	busy map[string]chan struct{} // files being fetched: others wait for them
 }
 
 // file is the index's file at path (config.json, or a crate's), errNoProject when
@@ -48,18 +51,41 @@ func (c *crateIndexCache) file(ctx context.Context, client *http.Client, index, 
 	k := index + "\x00" + path
 	c.mu.Lock()
 	old := c.m[k]
-	c.mu.Unlock()
 	if old != nil && now.Sub(old.at) < crateIndexTTL && !now.Before(old.at) {
+		c.mu.Unlock()
 		return old.body, nil
 	}
+	if ch := c.busy[k]; ch != nil {
+		c.mu.Unlock()
+		select {
+		case <-ch:
+			return c.file(ctx, client, index, path, now)
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if c.busy == nil {
+		c.busy = map[string]chan struct{}{}
+	}
+	ch := make(chan struct{})
+	c.busy[k] = ch
+	c.mu.Unlock()
 	body, err := fetchCrateIndex(ctx, client, strings.TrimSuffix(index, "/")+"/"+path)
+	c.mu.Lock()
+	delete(c.busy, k)
+	close(ch)
+	c.mu.Unlock()
 	switch {
 	case err == nil:
 		c.mu.Lock()
-		if c.m == nil || len(c.m) >= maxCrateIndexFiles {
-			c.m = map[string]*crateIndexFile{}
+		if c.m == nil || len(c.m) >= maxCrateIndexFiles || c.size+len(body) > maxCrateIndexSize {
+			c.m, c.size = map[string]*crateIndexFile{}, 0 // simple bound: start over
+		}
+		if o := c.m[k]; o != nil {
+			c.size -= len(o.body)
 		}
 		c.m[k] = &crateIndexFile{now, body}
+		c.size += len(body)
 		c.mu.Unlock()
 		return body, nil
 	case old != nil && !errors.Is(err, errNoProject):

@@ -3,14 +3,17 @@
 package server
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // cargo reads the registry's config.json here (its downloads here), a crate's
@@ -119,5 +122,35 @@ func TestCrates(t *testing.T) {
 	settled(t, s)
 	if m.has("CRATES/files/itoa/itoa-1.0.1.crate") {
 		t.Fatal("a crate not matching its checksum kept")
+	}
+}
+
+// S19: one fetch of a stale index file however many ask; the cache bounded by size too.
+func TestAnIndexFileIsFetchedOnceAndTheCacheBounded(t *testing.T) {
+	var hits atomic.Int32
+	idx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		time.Sleep(50 * time.Millisecond)
+		fmt.Fprintln(w, `{"name":"c","vers":"1.0.0"}`)
+	}))
+	defer idx.Close()
+	c, now := &crateIndexCache{}, time.Now()
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := c.file(context.Background(), idx.Client(), idx.URL, "c/c", now); err != nil {
+				t.Errorf("file: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if hits.Load() != 1 || c.size <= 0 {
+		t.Fatalf("%d fetches, size %d", hits.Load(), c.size)
+	}
+	c.size = maxCrateIndexSize
+	if _, err := c.file(context.Background(), idx.Client(), idx.URL, "d/d", now); err != nil || len(c.m) != 1 {
+		t.Fatalf("not bounded by size: %d files, %v", len(c.m), err)
 	}
 }
