@@ -37,6 +37,9 @@ type Config struct {
 	ManifestKeys []string `json:"manifest_keys"`
 	// Signs each build a gated binding stores (bits checks it before reuse); needed by one.
 	RestrictedSigner SignerConf `json:"restricted_signer"`
+	// Revoked tokens, by their jti (the console's store.token event names it): refused
+	// until they expire. A reload takes a new list.
+	DeniedJti []string `json:"denied_jti"`
 }
 
 // FetchConf says where fetches may go (fetch.go). Site addresses (private ones and
@@ -146,6 +149,16 @@ func (c *Config) verifier() (*token.Verifier, error) {
 			return nil, fmt.Errorf("key %q: not a base64url Ed25519 public key", kid)
 		}
 		v.Keys[kid] = token.Key{Public: pub, Signer: k.Signer}
+	}
+	if len(c.DeniedJti) > 0 {
+		denied := make(map[string]bool, len(c.DeniedJti))
+		for _, j := range c.DeniedJti {
+			if j == "" || len(j) > 200 {
+				return nil, fmt.Errorf("denied_jti: a token's jti, not %q", j)
+			}
+			denied[j] = true
+		}
+		v.Denied = func(jti string) bool { return denied[jti] } // read-only once built
 	}
 	return v, v.Check()
 }

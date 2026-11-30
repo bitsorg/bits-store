@@ -487,7 +487,7 @@ func bearer(r *http.Request) string {
 }
 
 // tokenCache remembers verified tokens until they expire, so repeated requests
-// skip the signature check. A deny-list, when added, must be checked on hits too.
+// skip the signature check; the deny-list is asked on hits too.
 type tokenCache struct {
 	mu sync.Mutex
 	m  map[[32]byte]*token.Token
@@ -498,7 +498,7 @@ func (s *Server) verify(tok string, now time.Time) (*token.Token, error) {
 	s.cache.mu.Lock()
 	t, ok := s.cache.m[h]
 	s.cache.mu.Unlock()
-	if ok && now.Unix() <= t.Exp+token.Leeway {
+	if ok && now.Unix() <= t.Exp+token.Leeway && (s.verifier.Denied == nil || !s.verifier.Denied(t.Jti)) {
 		return t, nil
 	}
 	t, err := s.verifier.Verify(tok, now)

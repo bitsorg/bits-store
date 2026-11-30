@@ -62,8 +62,8 @@ The payload is a JSON object.
 All are required. `iat` and `exp` are integers from 0 to 2^53 − 1 (no fraction, no
 exponent, not booleans). With 60 seconds of leeway for clocks, the token is invalid
 if `exp <= iat`, `now > exp + 60`, `iat > now + 60`, or `exp - iat` exceeds the
-verifier's maximum lifetime (configured; default 7 days). A `jti` on the deny-list is
-invalid. Other claims are ignored, except `nbf`, which this format does not use: a
+verifier's maximum lifetime (configured; default 7 days). A `jti` on the deny-list
+(bits-store: `denied_jti` in its configuration, taken at a reload) is invalid. Other claims are ignored, except `nbf`, which this format does not use: a
 token carrying it is invalid.
 
 ## Strict JSON

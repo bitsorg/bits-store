@@ -318,3 +318,37 @@ func TestHTTPAllowedExplicitly(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// S1: a token whose jti is on denied_jti is refused, a cached one too.
+// NEGATIVE CONTROL: no Denied on a cache hit and the second request gets 302.
+func TestDeniedTokens(t *testing.T) {
+	s, good, _ := setup(t)
+	payload, err := base64.RawURLEncoding.DecodeString(strings.Split(good, ".")[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var claims struct{ Jti string }
+	if err := json.Unmarshal(payload, &claims); err != nil || claims.Jti == "" {
+		t.Fatalf("no jti: %v", err)
+	}
+	auth := map[string]string{"Authorization": "Bearer " + good}
+	if w := do(s, "GET", "/sources/archives/x", auth); w.Code != 302 { // now cached
+		t.Fatalf("before: %d", w.Code)
+	}
+	c := &Config{DeniedJti: []string{"other", claims.Jti}, Issuer: "i", Audience: "a",
+		Keys: map[string]KeyConfig{}}
+	for kid, k := range s.verifier.Keys {
+		c.Keys[kid] = KeyConfig{X: base64.RawURLEncoding.EncodeToString(k.Public), Signer: k.Signer}
+	}
+	v, err := c.verifier()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.verifier.Denied = v.Denied
+	if w := do(s, "GET", "/sources/archives/x", auth); w.Code != 401 {
+		t.Errorf("denied, cached: %d", w.Code)
+	}
+	if _, err := (&Config{DeniedJti: []string{""}, Issuer: "i", Audience: "a", Keys: c.Keys}).verifier(); err == nil {
+		t.Error("an empty jti taken")
+	}
+}

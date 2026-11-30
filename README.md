@@ -18,6 +18,8 @@ Design: bits-services ADR 0004. One static Go binary: `make build`, `make test`.
   the running one kept. Changed keys in the environment, or `listen`, need a restart. In a
   container, mount the configuration's directory: a mounted single file does not see
   a file replaced by rename.
+- `denied_jti`: tokens revoked before they expire, by their `jti` (bits-console's
+  `store.token` event names it); refused from the next reload, cached ones too.
 - A binding's `format` (`internal/format`) names the objects under its prefix;
   `blob`, the default, uses the path as the key. Formats are compiled in and
   register themselves; each has conformance cases in `format_test.go`.
