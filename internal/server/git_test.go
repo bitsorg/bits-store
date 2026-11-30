@@ -349,3 +349,54 @@ func TestSymrefHeadIsABranch(t *testing.T) {
 		}
 	}
 }
+
+// The trees wanted are kept by one git process, a tree kept already among them.
+func TestGitKeepOneProcess(t *testing.T) {
+	dir := t.TempDir()
+	repo := filepath.Join(dir, "r.git")
+	git(t, dir, "init", "-q", "--bare", "r.git")
+	var trees []string
+	for _, text := range []string{"one", "two"} {
+		f := filepath.Join(dir, text)
+		os.WriteFile(f, []byte(text), 0o644)
+		b := git(t, repo, "hash-object", "-w", f)
+		trees = append(trees, gitMkTree(t, repo, "100644 blob "+b+"\t"+text+"\n"))
+	}
+	log := filepath.Join(dir, "calls")
+	wrapper := filepath.Join(dir, "git")
+	os.WriteFile(wrapper, []byte("#!/bin/sh\necho \"$@\" >> "+log+"\nexec git \"$@\"\n"), 0o755)
+	defer func(g string) { gitBinary = g }(gitBinary)
+	gitBinary = wrapper
+	ctx := context.Background()
+	if err := gitKeep(ctx, repo, trees[:1]); err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(log)
+	if err := gitKeep(ctx, repo, trees); err != nil {
+		t.Fatal(err)
+	}
+	calls, _ := os.ReadFile(log)
+	if n := strings.Count(string(calls), "update-ref"); n != 1 {
+		t.Fatalf("%d update-ref processes", n)
+	}
+	if got := git(t, repo, "for-each-ref", "--format=%(objectname)", "refs/bits"); strings.Count(got, "\n") != 1 {
+		t.Fatalf("kept: %q", got)
+	}
+	// a failure to keep them fails no fetch
+	os.WriteFile(wrapper, []byte("#!/bin/sh\ncase \"$*\" in *update-ref*) exit 1;; esac\nexec git \"$@\"\n"), 0o755)
+	srv, _, _ := setup(t)
+	if err := srv.gitPrepare(ctx, repo, "https://example.org/r", gitReq{command: "fetch", wants: trees}, nil, time.Now()); err != nil {
+		t.Fatalf("a fetch failed by its trees not kept: %v", err)
+	}
+}
+
+func gitMkTree(t *testing.T, repo, entries string) string {
+	t.Helper()
+	cmd := exec.Command("git", "mktree")
+	cmd.Dir, cmd.Stdin = repo, strings.NewReader(entries)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(out))
+}

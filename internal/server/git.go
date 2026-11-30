@@ -307,7 +307,9 @@ func (s *Server) gitPrepare(ctx context.Context, dir, upstream string, q gitReq,
 				return err
 			}
 		}
-		return gitKeep(ctx, dir, q.wants)
+		if err := gitKeep(ctx, dir, q.wants); err != nil { // the client is answered all the same
+			s.warnf("git_keep_failed", dir, "git %s: trees not kept: %v", dir, err)
+		}
 	}
 	return nil
 }
@@ -493,14 +495,20 @@ func gitFill(ctx context.Context, dir string, wants []string) error {
 }
 
 // gitKeep holds each tree wanted, the root of a client's checkout, under
-// refs/bits/<oid>: what a build used stays when upstream moves or deletes it.
+// refs/bits/<oid>: what a build used stays when upstream moves or deletes it. One
+// git process for all (a ref kept already is set to the same again).
 func gitKeep(ctx context.Context, dir string, wants []string) error {
+	var in strings.Builder
 	for o, t := range gitTypes(ctx, dir, wants) {
-		if t == "tree" { // one already kept is refused: fine
-			gitOut(ctx, dir, strings.NewReader("create refs/bits/"+o+" "+o+"\n"), "update-ref", "--stdin")
+		if t == "tree" {
+			fmt.Fprintf(&in, "update refs/bits/%s %s\n", o, o)
 		}
 	}
-	return nil
+	if in.Len() == 0 {
+		return nil
+	}
+	_, err := gitOut(ctx, dir, strings.NewReader(in.String()), "update-ref", "--stdin")
+	return err
 }
 
 // gitOut runs git in dir with the mirror's settings; its fetches go through the
