@@ -26,6 +26,15 @@ const metricsEvery = 15 * time.Minute
 // lowDisk: less than 1/lowDisk of -data's file system free is a problem.
 const lowDisk = 10
 
+// diskSpace is the size of dir's file system and the bytes free on it.
+var diskSpace = func(dir string) (size, free int64, err error) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(dir, &st); err != nil {
+		return 0, 0, err
+	}
+	return int64(st.Blocks) * int64(st.Bsize), int64(st.Bavail) * int64(st.Bsize), nil
+}
+
 // label quotes a label value as the text format has it: \\, \" and \n only.
 var label = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
 
@@ -211,9 +220,7 @@ func (s *Server) collectGit(add func(name, labels string, v int64)) {
 			add("bits_store_git_bytes", l, size[h])
 		}
 	}
-	var st syscall.Statfs_t
-	if syscall.Statfs(s.git.root, &st) == nil {
-		size, free := int64(st.Blocks)*int64(st.Bsize), int64(st.Bavail)*int64(st.Bsize)
+	if size, free, err := diskSpace(s.git.root); err == nil {
 		add("bits_store_data_size_bytes", "", size)
 		add("bits_store_data_free_bytes", "", free)
 		if free*lowDisk < size {

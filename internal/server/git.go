@@ -243,6 +243,10 @@ func (s *Server) serveGit(w http.ResponseWriter, r *http.Request, b *Binding, ke
 	}
 	root := filepath.Join(s.git.root, filepath.FromSlash(b.KeyPrefix))
 	dir := filepath.Join(root, filepath.FromSlash(repo)+".git")
+	if size, free, err := diskSpace(s.git.root); err == nil && free*lowDisk < size && !gitHeld(dir) {
+		s.errorf("git_disk_low", repo, "git %s: not made, %s free of %s on -data", repo, bytesOf(free), bytesOf(size))
+		return fail(w, http.StatusInsufficientStorage)
+	}
 	http.NewResponseController(w).SetWriteDeadline(time.Now().Add(gitWait + 2*time.Hour))
 	var raw []byte
 	if !info {

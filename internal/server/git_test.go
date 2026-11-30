@@ -369,6 +369,11 @@ func TestGitNoSuchRepository(t *testing.T) {
 	t.Setenv("TEST_AK", "a")
 	t.Setenv("TEST_SK", "s")
 	anyAddr(t)
+	var free atomic.Int64 // read by the server's handlers, set before it starts
+	free.Store(50)
+	was := diskSpace
+	t.Cleanup(func() { diskSpace = was }) // after the server's close
+	diskSpace = func(string) (int64, int64, error) { return 100, free.Load(), nil }
 	defer func(s string) { gitScheme = s }(gitScheme)
 	gitScheme = "http"
 	up := newGitUpstream(t)
@@ -388,6 +393,23 @@ func TestGitNoSuchRepository(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(s.git.root, "GIT", host, "none.git")); !os.IsNotExist(err) {
 		t.Fatalf("kept: %v", err)
+	}
+	// -data low on space: no new repository; one held is still served
+	up.commit(t, "a.txt", "one", "v1")
+	free.Store(9)
+	if out, err := gitIn(t.TempDir(), "ls-remote", store.URL+"/git/"+host+"/up"); err == nil {
+		t.Fatalf("a new repository on a full disk: %s", out)
+	}
+	if _, err := os.Stat(filepath.Join(s.git.root, "GIT", host, "up.git")); !os.IsNotExist(err) {
+		t.Fatalf("made: %v", err)
+	}
+	free.Store(50)
+	if out, err := gitIn(t.TempDir(), "ls-remote", store.URL+"/git/"+host+"/up"); err != nil {
+		t.Fatalf("with space: %v %s", err, out)
+	}
+	free.Store(9)
+	if out, err := gitIn(t.TempDir(), "ls-remote", store.URL+"/git/"+host+"/up"); err != nil {
+		t.Fatalf("one held, the disk full: %v %s", err, out)
 	}
 }
 

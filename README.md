@@ -131,7 +131,8 @@ Design: bits-services ADR 0004. One static Go binary: `make build`, `make test`.
   served. One fetch per repository at a time, another request waiting for it (up to
   15 minutes); at most 16 `git http-backend` answers at once, 4 per token's subject, 12
   without a token (a request waits up to 30 s for one, then `503` with `Retry-After`;
-  bits then reads upstream); git's own fetches reach only what the fetch policy allows, and a new
+  bits then reads upstream); while `-data`'s file system has less than a tenth free,
+  no new repository is made (`507`), those held still served and refreshed; git's own fetches reach only what the fetch policy allows, and a new
   repository of an untrusted host counts against the day's budgets. A client
   without protocol v2 is sent upstream (`302`); a full clone (no `--filter`) is not
   served; pushes are refused; a repository upstream does not have is not made. Needs `-data`; the volume, with keys, is for the
