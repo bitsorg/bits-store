@@ -4,14 +4,18 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/bitsorg/bits-store/internal/index"
@@ -119,11 +123,30 @@ func main() {
 		IdleTimeout:    2 * time.Minute,
 		MaxHeaderBytes: 16 << 10}
 	log.Printf("bits-store %s listening on %s", version, addr)
-	if err := srv.ListenAndServe(); err != nil {
+	// On SIGTERM (a container's stop), requests under way end first: a promote cut
+	// in mid-copy is not left to the next complete.
+	stopped := make(chan struct{})
+	go func() {
+		sig := make(chan os.Signal, 1)
+		signal.Notify(sig, syscall.SIGTERM, os.Interrupt)
+		log.Printf("bits-store: %v, stopping once the requests under way end (at most %s)", <-sig, stopGrace)
+		ctx, cancel := context.WithTimeout(context.Background(), stopGrace)
+		defer cancel()
+		if err := srv.Shutdown(ctx); err != nil {
+			log.Printf("bits-store: stopped with requests under way: %v", err)
+		}
+		close(stopped)
+	}()
+	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Print(err)
 		os.Exit(1)
 	}
+	<-stopped
 }
+
+// stopGrace bounds the wait for requests under way at a stop (a container's
+// stop_grace_period must be longer).
+const stopGrace = 50 * time.Second
 
 // checkHealth is the probe for an image without a shell or curl.
 func checkHealth(url string) int {
