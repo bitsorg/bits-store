@@ -283,10 +283,10 @@ func TestGitRequests(t *testing.T) {
 	git(t, t.TempDir(), "init", "-q", "--bare", filepath.Join(s.git.root, "GIT", "github.com", "a", "b.git"))
 	defer func(w time.Duration) { gitSlotWait = w }(gitSlotWait)
 	gitSlotWait = 20 * time.Millisecond
-	refs := func() *httptest.ResponseRecorder {
+	refs := func() *deadlineWriter {
 		r := httptest.NewRequest("GET", "/git/github.com/a/b/info/refs?service=git-upload-pack", nil)
 		r.Header.Set("Git-Protocol", "version=2")
-		w := httptest.NewRecorder()
+		w := &deadlineWriter{ResponseRecorder: httptest.NewRecorder()}
 		s.ServeHTTP(w, r)
 		return w
 	}
@@ -297,8 +297,8 @@ func TestGitRequests(t *testing.T) {
 		t.Fatalf("over the limit: %d %v", w.Code, w.Header())
 	}
 	s.git.backends.give("anonymous")
-	if w := refs(); w.Code != 200 {
-		t.Fatalf("a backend free: %d %s", w.Code, w.Body)
+	if w := refs(); w.Code != 200 || len(w.set) == 0 || time.Until(w.set[len(w.set)-1]) > fetchStall {
+		t.Fatalf("a backend free: %d %s, deadlines %v", w.Code, w.Body, w.set)
 	}
 }
 
@@ -476,4 +476,56 @@ func gitMkTree(t *testing.T, repo, entries string) string {
 		t.Fatal(err)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// deadlineWriter records the write deadlines set on it; each write takes delay.
+type deadlineWriter struct {
+	*httptest.ResponseRecorder
+	set   []time.Time
+	delay time.Duration
+}
+
+func (d *deadlineWriter) Write(b []byte) (int, error) {
+	time.Sleep(d.delay)
+	return d.ResponseRecorder.Write(b)
+}
+
+func (d *deadlineWriter) SetWriteDeadline(t time.Time) error { d.set = append(d.set, t); return nil }
+
+// A git http-backend's answer: a client is cut when its writes block for more than
+// fetchStall per stallBytes; time between writes never counts.
+func TestGitStallWriter(t *testing.T) {
+	defer func(d time.Duration) { fetchStall = d }(fetchStall)
+	fetchStall = 100 * time.Millisecond
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		w := newStallWriter(rw)
+		for range 3 { // git computing a pack: longer than fetchStall between writes
+			time.Sleep(fetchStall * 2)
+			if _, err := w.Write([]byte("progress\n")); err != nil {
+				t.Errorf("cut while the client reads: %v", err)
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+	resp, err := srv.Client().Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if strings.Count(string(b), "progress") != 3 {
+		t.Fatalf("the answer: %q", b)
+	}
+	// writes that block: cut once they add up past fetchStall short of stallBytes
+	d := &deadlineWriter{ResponseRecorder: httptest.NewRecorder(), delay: fetchStall / 3}
+	w := newStallWriter(d)
+	var errs []error
+	for range 4 {
+		_, err := w.Write([]byte("x"))
+		errs = append(errs, err)
+	}
+	if errs[0] != nil || errs[3] != errStalled || len(d.set) != 4 {
+		t.Fatalf("slow writes: %v, %d deadlines", errs, len(d.set))
+	}
 }

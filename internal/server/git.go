@@ -286,8 +286,38 @@ func (s *Server) serveGit(w http.ResponseWriter, r *http.Request, b *Binding, ke
 		return fail(w, http.StatusServiceUnavailable)
 	}
 	defer s.git.backends.give(sub)
-	return s.gitBackend(w, r, root, repo, raw)
+	return s.gitBackend(newStallWriter(w), r, root, repo, raw)
 }
+
+// stallWriter cuts a client that, of the time its writes block, takes more than
+// fetchStall per stallBytes: a slow reader does not hold a git http-backend for
+// hours, while git's own time between writes (a pack computed) never counts.
+type stallWriter struct {
+	http.ResponseWriter
+	rc      *http.ResponseController
+	n       int
+	blocked time.Duration
+}
+
+var errStalled = errors.New("the client reads too slowly")
+
+func newStallWriter(w http.ResponseWriter) *stallWriter {
+	return &stallWriter{ResponseWriter: w, rc: http.NewResponseController(w)}
+}
+
+func (w *stallWriter) Write(b []byte) (int, error) {
+	start := time.Now()
+	w.rc.SetWriteDeadline(start.Add(fetchStall)) // a client that stops reading
+	n, err := w.ResponseWriter.Write(b)
+	if w.n, w.blocked = w.n+n, w.blocked+time.Since(start); w.n >= stallBytes {
+		w.n, w.blocked = 0, 0
+	} else if err == nil && w.blocked > fetchStall {
+		err = errStalled
+	}
+	return n, err
+}
+
+func (w *stallWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 var gitOID = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
 
