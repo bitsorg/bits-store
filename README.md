@@ -19,8 +19,9 @@ Design: bits-services ADR 0004. One static Go binary: `make build`, `make test`.
   container, mount the configuration's directory: a mounted single file does not see
   a file replaced by rename.
 - On SIGTERM (a container's stop) it stops taking requests and waits up to 50 s for
-  those under way (an upload's promote): give the container a `stop_grace_period` of
-  60 s. Uploads begun and not completed are forgotten (their client starts again).
+  those under way (an upload's promote; a large file's copy may take longer and is
+  cut): give the container a `stop_grace_period` of 60 s. Uploads begun and not
+  completed are forgotten (their client starts again).
 - `denied_jti`: tokens revoked before they expire, by their `jti` (bits-console's
   `store.token` event names it); refused from the next reload, cached ones too.
 - A binding's `format` (`internal/format`) names the objects under its prefix;
@@ -152,7 +153,8 @@ Design: bits-services ADR 0004. One static Go binary: `make build`, `make test`.
   public, from `site_hosts` too. A public `tarballs` binding likewise reads by plain
   URLs, its volume's keys listing for it.
 - Where a fetch may go (`fetch` in the configuration): http(s) only, ports 80 and 443
-  (another only for a `site_hosts` entry naming it, `host:port`), no proxy; never
+  (another only for a `site_hosts` entry naming it, `host:port`, which makes the host a
+  site host too), no proxy; never
   loopback, link-local or the host's own addresses; the site network (private
   addresses and `site_ranges`) only for the hosts in `site_hosts`; anywhere public
   otherwise. bits-store resolves each host itself and checks every address it
