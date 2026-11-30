@@ -30,9 +30,12 @@ type objInfo struct {
 	Meta map[string]string
 }
 
-const maxListed = 1000
+const maxListed = 1000 // a listing's usual limit
 
-var errTooMany = fmt.Errorf("more than %d objects", maxListed)
+var (
+	errTooMany  = errors.New("too many objects")
+	errTooLarge = errors.New("larger than the limit")
+)
 
 // partInfo is an uploaded part of a multipart upload; ETag without quotes.
 type partInfo struct {
@@ -59,12 +62,12 @@ type objectStore interface {
 	ListParts(ctx context.Context, key, uploadID string) ([]partInfo, error)
 	CompleteMultipart(ctx context.Context, key, uploadID string, parts []partInfo) error
 	AbortMultipart(ctx context.Context, key, uploadID string) error
-	// Get returns an object of at most limit bytes (a larger one: an error); ok is
-	// false when it does not exist.
+	// Get returns an object of at most limit bytes (a larger one: errTooLarge); ok
+	// is false when it does not exist.
 	Get(ctx context.Context, key string, limit int64) (body []byte, ok bool, err error)
 	// List returns the keys of the objects directly under prefix (a folder, or a
-	// folder and the start of names); errTooMany beyond maxListed.
-	List(ctx context.Context, prefix string) ([]string, error)
+	// folder and the start of names); errTooMany beyond max.
+	List(ctx context.Context, prefix string, max int) ([]string, error)
 	// Put streams r to key, in parts of partSize when longer; meta as Copy's.
 	Put(ctx context.Context, key string, r io.Reader, partSize int64, meta map[string]string) error
 	Remove(ctx context.Context, key string) error
@@ -202,13 +205,13 @@ func (m minioStore) Get(ctx context.Context, key string, limit int64) ([]byte, b
 		return nil, false, nil
 	}
 	if err == nil && int64(len(b)) > limit { // never a cut body taken as the whole
-		return nil, true, fmt.Errorf("%s: over %d bytes", key, limit)
+		return nil, true, fmt.Errorf("%s: over %d bytes: %w", key, limit, errTooLarge)
 	}
 	return b, err == nil, err
 }
 
-func (m minioStore) List(ctx context.Context, prefix string) ([]string, error) {
-	ctx, cancel := context.WithCancel(ctx) // ends the listing at maxListed
+func (m minioStore) List(ctx context.Context, prefix string, max int) ([]string, error) {
+	ctx, cancel := context.WithCancel(ctx) // ends the listing at max
 	defer cancel()
 	var out []string
 	for o := range m.c.ListObjects(ctx, m.bucket, minio.ListObjectsOptions{Prefix: prefix}) {
@@ -218,7 +221,7 @@ func (m minioStore) List(ctx context.Context, prefix string) ([]string, error) {
 		if strings.HasSuffix(o.Key, "/") {
 			continue // a sub-folder, not an object
 		}
-		if len(out) == maxListed {
+		if len(out) == max {
 			return nil, errTooMany // never a partial answer
 		}
 		out = append(out, o.Key)
@@ -289,7 +292,7 @@ func (plainStore) AbortMultipart(context.Context, string, string) error { return
 func (plainStore) Get(context.Context, string, int64) ([]byte, bool, error) {
 	return nil, false, errAnonymous
 }
-func (plainStore) List(context.Context, string) ([]string, error)       { return nil, errAnonymous }
+func (plainStore) List(context.Context, string, int) ([]string, error)  { return nil, errAnonymous }
 func (plainStore) Walk(context.Context, func(index.Object) error) error { return errAnonymous }
 func (plainStore) Put(context.Context, string, io.Reader, int64, map[string]string) error {
 	return errAnonymous

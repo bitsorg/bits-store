@@ -367,7 +367,7 @@ func (s *Server) resolve(segs []string) (*Binding, string, string) {
 // lookup returns the object stored in a folder, "" for none; of several (old
 // stores), the one its format picks, the same on every copy of the store.
 func (s *Server) lookup(ctx context.Context, b *Binding, dir string) (string, error) {
-	keys, err := s.stores[b.Volume].List(ctx, dir+"/")
+	keys, err := s.stores[b.Volume].List(ctx, dir+"/", maxListed)
 	if err != nil || len(keys) == 0 {
 		return "", err
 	}
@@ -380,7 +380,7 @@ func (s *Server) lookup(ctx context.Context, b *Binding, dir string) (string, er
 
 // others reports whether a folder holds an object other than key.
 func (s *Server) others(ctx context.Context, volume, dir, key string) (bool, error) {
-	keys, err := s.stores[volume].List(ctx, dir+"/")
+	keys, err := s.stores[volume].List(ctx, dir+"/", maxListed)
 	return slices.ContainsFunc(keys, func(k string) bool { return k != key }), err
 }
 

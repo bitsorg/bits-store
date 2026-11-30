@@ -62,9 +62,12 @@ func (m *memStore) Get(_ context.Context, key string, limit int64) ([]byte, bool
 		return nil, false, fmt.Errorf("get failed")
 	}
 	b, ok := m.objs[key]
-	return b[:min(int64(len(b)), limit)], ok, nil
+	if int64(len(b)) > limit {
+		return nil, true, errTooLarge
+	}
+	return b, ok, nil
 }
-func (m *memStore) List(_ context.Context, prefix string) ([]string, error) {
+func (m *memStore) List(_ context.Context, prefix string, max int) ([]string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.listed++
@@ -77,7 +80,7 @@ func (m *memStore) List(_ context.Context, prefix string) ([]string, error) {
 			out = append(out, k)
 		}
 	}
-	if len(out) > maxListed {
+	if len(out) > max {
 		return nil, errTooMany
 	}
 	if f := m.afterList; f != nil {

@@ -3,7 +3,10 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"slices"
@@ -18,7 +21,11 @@ var (
 	markerHash   = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 )
 
-const maxMarker = 256 // bytes of a marker read: a hash and a newline
+const (
+	maxMarker   = 256   // bytes of a marker read: a hash and a newline
+	maxMarkers  = 10000 // markers of one version
+	markerReads = 8     // read at a time
+)
 
 // markerCache keeps markers read for foundTTL: written once, but bits' own tools may
 // delete and rewrite them.
@@ -34,30 +41,62 @@ func (s *Server) answerRevisions(w http.ResponseWriter, r *http.Request, b *Bind
 		return fail(w, http.StatusNotFound)
 	}
 	st := s.stores[b.Volume]
-	keys, err := st.List(r.Context(), key+"-")
+	keys, err := st.List(r.Context(), key+"-", maxMarkers)
 	if err != nil {
 		s.errorf("volume_request_failed", key, "list %s-: %v", key, err)
 		return fail(w, http.StatusBadGateway)
 	}
-	out := map[string]string{}
-	for _, k := range keys {
-		rev := strings.TrimPrefix(k, key+"-")
-		if !revisionName.MatchString(rev) {
-			continue // another version's, or not a marker
-		}
-		h, err := s.markers.get(r, st, s.place[b.Volume], k, s.now())
-		if err != nil {
-			s.errorf("volume_request_failed", k, "get %s: %v", k, err)
-			return fail(w, http.StatusBadGateway)
-		}
-		if h != "" {
-			out[rev] = h
-		}
+	out, err := s.readMarkers(r, st, s.place[b.Volume], key, keys)
+	if err != nil {
+		s.errorf("volume_request_failed", key, "%v", err)
+		return fail(w, http.StatusBadGateway)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	json.NewEncoder(w).Encode(out)
 	return http.StatusOK
+}
+
+// readMarkers reads the markers among keys, markerReads at a time; the first
+// failure ends them all.
+func (s *Server) readMarkers(r *http.Request, st objectStore, place, key string, keys []string) (map[string]string, error) {
+	ctx, cancel := context.WithCancelCause(r.Context())
+	defer cancel(nil)
+	r = r.WithContext(ctx)
+	var (
+		mu  sync.Mutex
+		out = map[string]string{}
+		wg  sync.WaitGroup
+		sem = make(chan struct{}, markerReads)
+	)
+	for _, k := range keys {
+		rev := strings.TrimPrefix(k, key+"-")
+		if !revisionName.MatchString(rev) {
+			continue // another version's, or not a marker
+		}
+		sem <- struct{}{}
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Add(1)
+		go func() {
+			defer func() { <-sem; wg.Done() }()
+			h, err := s.markers.get(r, st, place, k, s.now())
+			if err != nil {
+				cancel(fmt.Errorf("get %s: %w", k, err))
+			}
+			mu.Lock()
+			if h != "" {
+				out[rev] = h
+			}
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	if err := context.Cause(ctx); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // get is the hash a marker holds, "" when it holds none.
@@ -70,6 +109,9 @@ func (c *markerCache) get(r *http.Request, st objectStore, place, key string, no
 		return e.key, nil
 	}
 	body, found, err := st.Get(r.Context(), key, maxMarker)
+	if errors.Is(err, errTooLarge) {
+		body, err = nil, nil // not a marker
+	}
 	if err != nil || !found {
 		return "", err
 	}

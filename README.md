@@ -135,7 +135,8 @@ Design: bits-services ADR 0004. One static Go binary: `make build`, `make test`.
   common manifests), and `GET <prefix>/rev-index/<arch>/<pkg>/<version>?revisions`
   answers `{revision: hash}` from that version's revision markers
   (`rev-index/<arch>/<pkg>/<version>-<revision>`, each holding a hash): bits-store lists
-  them and reads each (at most 1000; beyond, `502`). A marker is written with the usual
+  them and reads them, 8 at a time (at most 10000; beyond, or when a read fails, `502`; a
+  file over 256 bytes is not a marker). A marker is written with the usual
   upload, once (`409` when taken). Common manifests replaced in place and markers
   deleted (`bits sign`, `bits compliance`) still need the writer's own keys.
 - A public binding on a volume with keys (`sources`, `tarballs`, `manifests`) reads by

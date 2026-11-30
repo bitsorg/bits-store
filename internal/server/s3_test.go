@@ -377,7 +377,7 @@ func TestS3Revisions(t *testing.T) {
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || len(got) != 1 || got["1"] != a {
 		t.Fatalf("revisions: %d %s", w.Code, w.Body)
 	}
-	if _, err := st.List(ctx, dir); err != errTooMany {
+	if _, err := st.List(ctx, dir, maxListed); err != errTooMany {
 		t.Fatalf("a listing beyond the limit: %v", err)
 	}
 	if _, ok, err := st.Get(ctx, dir+"v1.3-9", 10); ok || err != nil {

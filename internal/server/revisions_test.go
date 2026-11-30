@@ -99,7 +99,22 @@ func TestRevisionsRefusals(t *testing.T) {
 		t.Fatalf("get fails: %d", w.Code)
 	}
 	m.getFails = false
-	for i := range maxListed {
+	// more markers than a listing's usual limit are all read
+	for i := range maxListed + 1 {
+		m.upload(fmt.Sprintf("%sv1.3-%d", dir, 100+i), []byte(strings.Repeat("e", 40)))
+	}
+	var got map[string]string
+	if w := do(s, "GET", revPath+"?revisions", nil); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || len(got) != maxListed+3 {
+		t.Fatalf("past %d: %d %d", maxListed, w.Code, len(got))
+	}
+	// one failing read (of a marker not yet read) fails the answer
+	m.upload(dir+"v1.3-99", []byte(strings.Repeat("f", 40)))
+	m.getFailsOn = dir + "v1.3-99"
+	if w := do(s, "GET", revPath+"?revisions", nil); w.Code != 502 {
+		t.Fatalf("one read fails: %d", w.Code)
+	}
+	m.getFailsOn = ""
+	for i := maxListed + 1; i < maxMarkers; i++ {
 		m.upload(fmt.Sprintf("%sv1.3-%d", dir, 100+i), []byte(strings.Repeat("e", 40)))
 	}
 	if w := do(s, "GET", revPath+"?revisions", nil); w.Code != 502 {

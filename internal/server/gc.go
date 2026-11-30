@@ -292,7 +292,7 @@ func (s *Server) gcRefused(ctx context.Context, bucket, volume string, mans []st
 		if p != "" {
 			start = p + "/" + start
 		}
-		names, err := st.List(ctx, start)
+		names, err := st.List(ctx, start, maxListed)
 		if err != nil {
 			return fmt.Sprintf("the common manifests could not be listed: %v", err), nil
 		}
@@ -652,7 +652,7 @@ func (s *Server) strayRoots(ctx context.Context, bucket, volume string, roots ma
 		folders[strings.TrimSuffix(k, path.Base(k))] = true
 	}
 	for f := range folders { // their folders now: none new since the listing
-		names, err := s.stores[volume].List(ctx, f+"common-manifest-")
+		names, err := s.stores[volume].List(ctx, f+"common-manifest-", maxListed)
 		if err != nil {
 			return fmt.Sprintf("%s could not be listed: %v", f, err), nil
 		}
