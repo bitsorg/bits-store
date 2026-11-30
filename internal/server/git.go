@@ -42,10 +42,23 @@ const (
 var (
 	gitScheme      = "https" // tests: http
 	gitBinary      = "git"
-	gitBackendOnce sync.Once
-	gitBackend     string // git-http-backend, found once
-	gitBackendErr  error
+	gitBackendMu   sync.Mutex
+	gitBackendPath string // git-http-backend, once found
 )
+
+// gitBackendFound is git-http-backend's path; a failed lookup is tried again.
+func gitBackendFound() (string, error) {
+	gitBackendMu.Lock()
+	defer gitBackendMu.Unlock()
+	if gitBackendPath == "" {
+		out, err := exec.Command(gitBinary, "--exec-path").Output()
+		if err != nil {
+			return "", err
+		}
+		gitBackendPath = filepath.Join(strings.TrimSpace(string(out)), "git-http-backend")
+	}
+	return gitBackendPath, nil
+}
 
 // gitShared is the git bindings' state a reload keeps: where repositories live,
 // and when each was last refreshed.
@@ -516,12 +529,9 @@ func gitOut(ctx context.Context, dir string, stdin io.Reader, args ...string) (s
 
 // gitBackend has git http-backend answer from the mirror, the request body as sent.
 func (s *Server) gitBackend(w http.ResponseWriter, r *http.Request, root, repo string, raw []byte) int {
-	gitBackendOnce.Do(func() { // concurrent requests: found once, not raced
-		out, err := exec.Command(gitBinary, "--exec-path").Output()
-		gitBackend, gitBackendErr = filepath.Join(strings.TrimSpace(string(out)), "git-http-backend"), err
-	})
-	if gitBackendErr != nil {
-		s.errorf("git_missing", "", "git --exec-path: %v", gitBackendErr)
+	backend, err := gitBackendFound()
+	if err != nil {
+		s.errorf("git_missing", "", "git --exec-path: %v", err)
 		return fail(w, http.StatusServiceUnavailable)
 	}
 	op := "info/refs"
@@ -534,7 +544,7 @@ func (s *Server) gitBackend(w http.ResponseWriter, r *http.Request, root, repo s
 	r2.Body = io.NopCloser(bytes.NewReader(raw))
 	r2.ContentLength = int64(len(raw))
 	r2.TransferEncoding = nil // read whole: Go's CGI refuses a chunked one, as git sends a big fetch (400)
-	h := &cgi.Handler{Path: gitBackend, Root: "", Env: []string{"GIT_PROJECT_ROOT=" + root,
+	h := &cgi.Handler{Path: backend, Root: "", Env: []string{"GIT_PROJECT_ROOT=" + root,
 		"GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
 		"HOME=/nonexistent", "GIT_NO_LAZY_FETCH=1"}, InheritEnv: []string{"PATH"},
 		Stderr: logWriter{s, repo}}

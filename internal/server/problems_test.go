@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,14 +56,26 @@ func TestProblems(t *testing.T) {
 func TestGitBackendProblem(t *testing.T) {
 	s, _, _ := setup(t)
 	withIndex(t, s)
-	gitBackendOnce.Do(func() {}) // found already: what follows is what was found
-	defer func(b string, err error) { gitBackend, gitBackendErr = b, err }(gitBackend, gitBackendErr)
-	gitBackend, gitBackendErr = "/nonexistent/git-http-backend", nil
+	defer func(b string) { gitBackendPath = b }(gitBackendPath)
+	gitBackendPath = "/nonexistent/git-http-backend" // found already: what follows is what was found
 	r := httptest.NewRequest("GET", "/git/example.org/r/info/refs?service=git-upload-pack", nil)
 	s.gitBackend(httptest.NewRecorder(), r, t.TempDir(), "example.org/r", nil)
 	s.flushProblems(context.Background())
 	ps, _ := s.index.Problems(context.Background(), 0, 10)
 	if len(ps) != 1 || ps[0].Kind != "git_backend" || ps[0].Subject != "example.org/r" {
 		t.Fatalf("%+v", ps)
+	}
+}
+
+// A failed lookup of git-http-backend is tried again, not kept.
+func TestGitBackendLookupFailureIsNotKept(t *testing.T) {
+	defer func(b, g string) { gitBackendPath, gitBinary = b, g }(gitBackendPath, gitBinary)
+	gitBackendPath, gitBinary = "", "/nonexistent/git"
+	if _, err := gitBackendFound(); err == nil {
+		t.Fatal("found with no git")
+	}
+	gitBinary = "git"
+	if p, err := gitBackendFound(); err != nil || !strings.HasSuffix(p, "/git-http-backend") {
+		t.Fatalf("found again: %q %v", p, err)
 	}
 }
