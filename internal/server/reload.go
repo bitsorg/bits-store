@@ -5,6 +5,7 @@ package server
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"log"
 	"net/http"
 	"sync/atomic"
@@ -79,6 +80,9 @@ func (r *Reloader) Check() (bool, error) {
 	s.fetches.forgetFailures() // the new policy may allow what failed
 	s.meters, s.problems = old.meters, old.problems
 	r.cur.Store(s)
+	if old.gc != nil { // a running apply went on with the old configuration
+		old.gc.stopApply(errors.New("the configuration was reloaded"))
+	}
 	s.failingVolumes(s.now()) // probed now, not at the first /health
 	return true, nil
 }

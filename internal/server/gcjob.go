@@ -30,9 +30,19 @@ import (
 // gcJobs runs the admin API's collections, one at a time, each plan kept in dir
 // (-data/gc): <id>.json as -gc-out writes it, <id>.summary.json what it found.
 type gcJobs struct {
-	mu  sync.Mutex
-	dir string
-	job *GCJob // the running one, or the last
+	mu   sync.Mutex
+	dir  string
+	job  *GCJob                  // the running one, or the last
+	stop context.CancelCauseFunc // the running apply's; nil: none
+}
+
+// stopApply stops a running apply, saying why (a reload); it may be applied again.
+func (g *gcJobs) stopApply(why error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.stop != nil {
+		g.stop(why)
+	}
 }
 
 // GCJob is a collection's step the admin API started.
@@ -387,17 +397,28 @@ func (s *Server) adminGCApply(w http.ResponseWriter, r *http.Request, t *token.T
 		return fail(w, http.StatusInternalServerError)
 	}
 	log.Printf("admin: %q applies collection %s (%d files)", t.Sub, req.ID, sum.Files)
-	go func() { // not the request's: an apply outlives it, as -gc-apply's (a reload's Server aside)
+	actx, stop := context.WithCancelCause(context.Background())
+	s.gc.mu.Lock()
+	s.gc.stop = stop
+	s.gc.mu.Unlock()
+	go func() { // not the request's: an apply outlives it, as -gc-apply's; a reload stops it
+		defer func() {
+			s.gc.mu.Lock()
+			s.gc.stop = nil
+			s.gc.mu.Unlock()
+			stop(nil)
+		}()
 		out, err := os.OpenFile(filepath.Join(s.gc.dir, req.ID+".log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 		ran := false // ApplyGC: then applied to its end, else left to apply again
 		if err == nil {
 			fmt.Fprintf(out, "applied by %s at %s\n", t.Sub, now.UTC().Format(time.RFC3339))
 			var plans []*GCPlan
 			if _, err = readGCFile(plan, o, s.now()); err == nil {
-				plans, err = s.PlanGC(context.Background(), o)
+				plans, err = s.PlanGC(actx, o)
 			}
 			if err == nil {
-				a.Code, ran = s.ApplyGC(context.Background(), plans, o, plan, out), true
+				a.Code = s.ApplyGC(actx, plans, o, plan, out)
+				ran = actx.Err() == nil // stopped by a reload: left to apply again
 			} else {
 				fmt.Fprintf(out, "not applied: %v\n", err)
 			}

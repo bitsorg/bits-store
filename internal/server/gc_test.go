@@ -5,6 +5,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"os"
@@ -440,6 +441,14 @@ func TestGCApply(t *testing.T) {
 	write(f)
 	if code, out := apply(nil); code != 0 || !m.has(gone) {
 		t.Fatalf("no plan now, yet deleted: %d %s", code, out)
+	}
+	stopped, stop := context.WithCancelCause(ctx) // S17: a reload stops it before the next file
+	s.gc = &gcJobs{stop: stop}
+	s.gc.stopApply(errors.New("the configuration was reloaded"))
+	var sout strings.Builder
+	if code := s.ApplyGC(stopped, mustPlan(t, s, o), o, file, &sout); code != 2 || !m.has(gone) ||
+		!strings.Contains(sout.String(), "stopped: the configuration was reloaded") {
+		t.Fatalf("a stopped apply: %d %s", code, sout.String())
 	}
 	held := path.Dir(gone) + "/" // an upload to its folder under way: kept
 	s.uploads.lease(s.place["s3"], held, s.now())

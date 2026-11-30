@@ -247,8 +247,8 @@ Design: bits-services ADR 0004. One static Go binary: `make build`, `make test`.
   confirmation) applies it in the background as `-gc-apply` does (planned again now,
   each file checked again): `202`; `400` for another count, `404` for no such plan;
   `409` while a job runs, once applied to its end, or planned more than 7 days ago.
-  One a restart stopped, or that could not start (said in its log), may be applied
-  again. Its lines
+  One a restart or a reload of the configuration stopped (a reload before its next
+  file), or that could not start (said in its log), may be applied again. Its lines
   go to `<id>.log` (`GET /_admin/gc/log?id=<id>`, the last MiB); its summary records
   who, when and `-gc-apply`'s code. The service deletes no file of a folder an upload
   holds (the apply keeps it, a delete answers `409 busy`), and a delete asks the

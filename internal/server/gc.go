@@ -480,6 +480,11 @@ func (s *Server) ApplyGC(ctx context.Context, plans []*GCPlan, o GCOptions, name
 		kept++
 	}
 	for _, e := range f.Files {
+		if ctx.Err() != nil { // a reload: the volumes, bindings and deny it planned with may be gone
+			fmt.Fprintf(out, "stopped: %v; apply it again\n", context.Cause(ctx))
+			code = 2
+			break
+		}
 		p, planned := byBucket[e.Bucket], now[[2]string{e.Bucket, e.Key}]
 		switch {
 		case p == nil:
