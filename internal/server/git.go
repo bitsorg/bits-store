@@ -407,13 +407,22 @@ func (s *Server) gitRefresh(ctx context.Context, dir, upstream string) error {
 		}
 	}
 	if out, err := gitOut(ctx, dir, nil, "ls-remote", "--symref", "origin", "HEAD"); err == nil {
-		for _, l := range strings.Split(out, "\n") {
-			if f := strings.Fields(l); len(f) == 3 && f[0] == "ref:" && f[2] == "HEAD" {
-				gitOut(ctx, dir, nil, "symbolic-ref", "HEAD", f[1])
-			}
+		if head := symrefHead(out); head != "" {
+			gitOut(ctx, dir, nil, "symbolic-ref", "HEAD", head)
 		}
 	}
 	return nil
+}
+
+// symrefHead is the branch ls-remote --symref says HEAD is, or "": upstream says
+// it, so only a refs/heads/ name (never an option) is taken.
+func symrefHead(out string) string {
+	for _, l := range strings.Split(out, "\n") {
+		if f := strings.Fields(l); len(f) == 3 && f[0] == "ref:" && f[2] == "HEAD" && strings.HasPrefix(f[1], "refs/heads/") {
+			return f[1]
+		}
+	}
+	return ""
 }
 
 var gitMovedSaid sync.Map // each moved tag logged once

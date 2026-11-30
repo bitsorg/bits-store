@@ -109,7 +109,8 @@ Design: bits-services ADR 0004. One static Go binary: `make build`, `make test`.
   files (`max_size`, fetch budgets: make `static.crates.io` `trusted`). A kept crate
   stays readable when the registry drops it. Nothing is written to it.
 - `git` mirrors git repositories for git's smart HTTP, protocol v2:
-  `<prefix>/<host>/<path>` is `https://<host>/<path>` (`.git` or not), read with
+  `<prefix>/<host>/<path>` is `https://<host>/<path>` (`.git` or not, on its last
+  segment only), read with
   `git clone --filter=tree:0` (or `blob:none`) and `git fetch`; bits points sources
   there with `insteadOf`. Each repository is a partial mirror under `-data`'s
   `git/<key_prefix>/`, served by `git http-backend` (git in the image). Before git

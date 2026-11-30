@@ -31,6 +31,11 @@ func (Git) Route(rest []string) (Item, error) {
 	if !gitHost.MatchString(repo[0]) {
 		return Item{}, errors.New("not a lower-case host name")
 	}
+	for _, seg := range repo[1 : len(repo)-1] { // host/a.git/x would be a directory in a.git's mirror
+		if strings.HasSuffix(seg, ".git") {
+			return Item{}, errors.New("a .git segment before the last")
+		}
+	}
 	key := strings.TrimSuffix(strings.Join(repo, "/"), ".git")
 	if strings.HasSuffix(key, "/") || key == repo[0] {
 		return Item{}, errors.New("no repository path")

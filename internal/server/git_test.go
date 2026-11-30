@@ -335,3 +335,17 @@ func TestGitNoSuchRepository(t *testing.T) {
 		t.Fatalf("kept: %v", err)
 	}
 }
+
+// S6: what upstream says HEAD is becomes an argument of git: a branch name only.
+func TestSymrefHeadIsABranch(t *testing.T) {
+	for out, want := range map[string]string{
+		"ref: refs/heads/main\tHEAD\nabc\tHEAD\n": "refs/heads/main",
+		"ref: --upload-pack=x\tHEAD\n":            "",
+		"ref: refs/tags/v1\tHEAD\n":               "",
+		"abc\tHEAD\n":                             "",
+	} {
+		if got := symrefHead(out); got != want {
+			t.Errorf("%q: %q, want %q", out, got, want)
+		}
+	}
+}

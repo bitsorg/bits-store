@@ -45,6 +45,8 @@ var conformance = map[string][]routeCase{
 		{[]string{"github.com", "a", "git-receive-pack"}, ""},
 		{[]string{"github.com", "a", "objects", "info", "packs"}, ""},
 		{[]string{"github.com", ".git", "git-upload-pack"}, ""},
+		{[]string{"github.com", "a.git", "x", "info", "refs"}, ""},
+		{[]string{"github.com", "a", "b.git", "git-upload-pack"}, "github.com/a/b"},
 	},
 	"pypi": {
 		{[]string{"simple", "scikit-learn"}, "simple/scikit-learn"},
