@@ -48,7 +48,9 @@ func (s *Server) answerRevisions(w http.ResponseWriter, r *http.Request, b *Bind
 	}
 	out, err := s.readMarkers(r, st, s.place[b.Volume], key, keys)
 	if err != nil {
-		s.errorf("volume_request_failed", key, "%v", err)
+		if r.Context().Err() == nil { // not the client gone
+			s.errorf("volume_request_failed", key, "%v", err)
+		}
 		return fail(w, http.StatusBadGateway)
 	}
 	w.Header().Set("Content-Type", "application/json")

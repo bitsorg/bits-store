@@ -3,8 +3,10 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -145,5 +147,29 @@ func TestRevisionsPerBucket(t *testing.T) {
 	s.now = func() time.Time { return now.Add(foundTTL) }
 	if w := do(s, "GET", revPath+"?revisions", nil); w.Code != 200 || !strings.Contains(w.Body.String(), strings.Repeat("c", 40)) {
 		t.Fatalf("after foundTTL: %d %s", w.Code, w.Body)
+	}
+}
+
+// A client gone during the reads is not a volume's failure.
+func TestRevisionsClientGone(t *testing.T) {
+	s, _, _ := setup(t)
+	withIndex(t, s)
+	m := newMem()
+	s.stores["s3"] = m
+	m.upload("MM/rev-index/x86_64-el9/zlib/v1.3-1", []byte(strings.Repeat("a", 40)))
+	m.getFails = true
+	problems := func() int {
+		s.flushProblems(context.Background())
+		ps, _ := s.index.Problems(context.Background(), 0, 10)
+		return len(ps)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r := httptest.NewRequest("GET", revPath+"?revisions", nil).WithContext(ctx)
+	if s.ServeHTTP(httptest.NewRecorder(), r); problems() != 0 {
+		t.Fatal("a client gone logged as a failure")
+	}
+	if do(s, "GET", revPath+"?revisions", nil); problems() != 1 {
+		t.Fatal("a failed read not logged")
 	}
 }
