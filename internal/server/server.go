@@ -479,7 +479,8 @@ func bearer(r *http.Request) string {
 		}
 		return tok
 	}
-	if c, err := r.Cookie(cookieName); err == nil {
+	// The cookie for reads only: a page of another site can make a browser send it.
+	if c, err := r.Cookie(cookieName); err == nil && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 		return c.Value
 	}
 	return ""

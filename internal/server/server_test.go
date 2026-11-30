@@ -144,6 +144,7 @@ func TestRequests(t *testing.T) {
 		{"dotdot", "GET", "/sources/archives/../x", auth, 400, ""},
 		{"bad-token", "GET", "/sources/archives/x", map[string]string{"Authorization": "Bearer " + good[:len(good)-2] + "AA"}, 401, ""},
 		{"cookie", "GET", "/sources/archives/x", map[string]string{"Cookie": cookieName + "=" + good}, 302, "/bits/SOURCES/cache/x"},
+		{"cookie-reads-only", "POST", "/sources/archives/x?uploads", map[string]string{"Cookie": cookieName + "=" + good}, 401, ""},
 		{"header-wins-over-cookie", "GET", "/sources/archives/x", map[string]string{"Authorization": "Basic eDp5", "Cookie": cookieName + "=" + good}, 401, ""},
 		{"basic", "GET", "/sources/archives/x", map[string]string{"Authorization": "Basic " + base64.StdEncoding.EncodeToString([]byte("bits:"+good))}, 302, "/bits/SOURCES/cache/x"},
 		{"basic-no-password", "GET", "/sources/archives/x", map[string]string{"Authorization": "Basic " + base64.StdEncoding.EncodeToString([]byte(good))}, 401, ""},
