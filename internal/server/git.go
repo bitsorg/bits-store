@@ -40,9 +40,11 @@ const (
 )
 
 var (
-	gitScheme  = "https" // tests: http
-	gitBackend = ""      // git-http-backend, found once
-	gitBinary  = "git"
+	gitScheme      = "https" // tests: http
+	gitBinary      = "git"
+	gitBackendOnce sync.Once
+	gitBackend     string // git-http-backend, found once
+	gitBackendErr  error
 )
 
 // gitShared is the git bindings' state a reload keeps: where repositories live,
@@ -60,10 +62,13 @@ var gitProxy struct {
 	url    string
 	err    error
 	policy atomic.Pointer[fetchPolicy]
+	client atomic.Pointer[http.Client] // the policy's: one transport, its connections reused
 }
 
 func startGitProxy(p *fetchPolicy) error {
-	gitProxy.policy.Store(p)
+	if gitProxy.policy.Swap(p) != p {
+		gitProxy.client.Store(p.client())
+	}
 	gitProxy.once.Do(func() {
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
@@ -112,7 +117,11 @@ func serveGitProxy(w http.ResponseWriter, r *http.Request) {
 	out.Header = r.Header.Clone()
 	out.Header.Del("Proxy-Connection")
 	out.ContentLength = r.ContentLength
-	resp, err := p.client().Transport.RoundTrip(out)
+	c := gitProxy.client.Load()
+	if c == nil {
+		c = p.client()
+	}
+	resp, err := c.Transport.RoundTrip(out)
 	if err != nil {
 		log.Printf("git fetch from %s: %v", r.URL.Host, err)
 		http.Error(w, "not allowed", http.StatusBadGateway)
@@ -508,13 +517,13 @@ func gitOut(ctx context.Context, dir string, stdin io.Reader, args ...string) (s
 
 // gitBackend has git http-backend answer from the mirror, the request body as sent.
 func (s *Server) gitBackend(w http.ResponseWriter, r *http.Request, root, repo string, raw []byte) int {
-	if gitBackend == "" {
+	gitBackendOnce.Do(func() { // concurrent requests: found once, not raced
 		out, err := exec.Command(gitBinary, "--exec-path").Output()
-		if err != nil {
-			s.errorf("git_missing", "", "git --exec-path: %v", err)
-			return fail(w, http.StatusServiceUnavailable)
-		}
-		gitBackend = filepath.Join(strings.TrimSpace(string(out)), "git-http-backend")
+		gitBackend, gitBackendErr = filepath.Join(strings.TrimSpace(string(out)), "git-http-backend"), err
+	})
+	if gitBackendErr != nil {
+		s.errorf("git_missing", "", "git --exec-path: %v", gitBackendErr)
+		return fail(w, http.StatusServiceUnavailable)
 	}
 	op := "info/refs"
 	if raw != nil {

@@ -59,7 +59,8 @@ type objectStore interface {
 	ListParts(ctx context.Context, key, uploadID string) ([]partInfo, error)
 	CompleteMultipart(ctx context.Context, key, uploadID string, parts []partInfo) error
 	AbortMultipart(ctx context.Context, key, uploadID string) error
-	// Get returns up to limit bytes of an object; ok is false when it does not exist.
+	// Get returns an object of at most limit bytes (a larger one: an error); ok is
+	// false when it does not exist.
 	Get(ctx context.Context, key string, limit int64) (body []byte, ok bool, err error)
 	// List returns the keys of the objects directly under prefix (a folder, or a
 	// folder and the start of names); errTooMany beyond maxListed.
@@ -196,9 +197,12 @@ func (m minioStore) Get(ctx context.Context, key string, limit int64) ([]byte, b
 		return nil, false, err
 	}
 	defer o.Close()
-	b, err := io.ReadAll(io.LimitReader(o, limit))
+	b, err := io.ReadAll(io.LimitReader(o, limit+1))
 	if minio.ToErrorResponse(err).StatusCode == http.StatusNotFound {
 		return nil, false, nil
+	}
+	if err == nil && int64(len(b)) > limit { // never a cut body taken as the whole
+		return nil, true, fmt.Errorf("%s: over %d bytes", key, limit)
 	}
 	return b, err == nil, err
 }

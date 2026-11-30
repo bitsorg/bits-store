@@ -55,8 +55,9 @@ func TestProblems(t *testing.T) {
 func TestGitBackendProblem(t *testing.T) {
 	s, _, _ := setup(t)
 	withIndex(t, s)
-	defer func(b string) { gitBackend = b }(gitBackend)
-	gitBackend = "/nonexistent/git-http-backend"
+	gitBackendOnce.Do(func() {}) // found already: what follows is what was found
+	defer func(b string, err error) { gitBackend, gitBackendErr = b, err }(gitBackend, gitBackendErr)
+	gitBackend, gitBackendErr = "/nonexistent/git-http-backend", nil
 	r := httptest.NewRequest("GET", "/git/example.org/r/info/refs?service=git-upload-pack", nil)
 	s.gitBackend(httptest.NewRecorder(), r, t.TempDir(), "example.org/r", nil)
 	s.flushProblems(context.Background())

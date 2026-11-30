@@ -661,3 +661,27 @@ func TestTheSameBytesAgainKeepTheFirstsSHA256(t *testing.T) {
 		t.Fatalf("recorded %q", o.SHA256)
 	}
 }
+
+// S13: Get never answers a body cut at its limit as the whole object.
+func TestGetPastItsLimitIsAnError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "10")
+		w.Header().Set("ETag", `"e"`)
+		w.Header().Set("Last-Modified", "Mon, 02 Jan 2006 15:04:05 GMT")
+		w.Write([]byte("0123456789"))
+	}))
+	defer srv.Close()
+	t.Setenv("GET_AK", "ak")
+	t.Setenv("GET_SK", "sk")
+	st, err := VolumeConf{Endpoint: srv.URL, Bucket: "bucket", Region: "us-east-1", AllowHTTP: true,
+		AccessKeyEnv: "GET_AK", SecretKeyEnv: "GET_SK"}.store()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.Get(context.Background(), "k", 5); err == nil || !strings.Contains(err.Error(), "over 5 bytes") {
+		t.Fatalf("a cut body: %v", err)
+	}
+	if b, ok, err := st.Get(context.Background(), "k", 10); err != nil || !ok || string(b) != "0123456789" {
+		t.Fatalf("whole: %q %v %v", b, ok, err)
+	}
+}
