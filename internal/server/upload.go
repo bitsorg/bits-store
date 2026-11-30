@@ -302,7 +302,7 @@ func (s *Server) promote(parent context.Context, u *upload, id string, now time.
 	done := func(fi objInfo) (int, string) {
 		s.uploads.markDone(id) // first: a retry must not look for the staged object
 		if s.index != nil {
-			o := index.Object{Key: u.key, Size: fi.Size, ETag: fi.ETag, Mtime: now, SHA256: u.sha256, Grp: writer(fi)}
+			o := index.Object{Key: u.key, Size: fi.Size, ETag: fi.ETag, Mtime: now, SHA256: declaredOf(fi), Grp: writer(fi)}
 			o.Origin, o.Sub = originOf(fi)
 			if err := s.index.Put(ctx, place, o, s.now()); err != nil {
 				s.errorf("index_write_failed", u.key, "index %s: %v", u.key, err) // a verify adds it
@@ -378,6 +378,17 @@ func (s *Server) promote(parent context.Context, u *upload, id string, now time.
 		return drop(http.StatusConflict, "exists")
 	}
 	return done(fi)
+}
+
+// declaredOf is the SHA-256 the object's own writer declared (hex), or "": the same
+// bytes uploaded again under another declared value do not change what is recorded.
+func declaredOf(fi objInfo) string {
+	for _, v := range []string{fi.Meta["declared-sha256"], strings.TrimPrefix(fi.Meta["sha256"], "sha256:")} {
+		if sha256Hex.MatchString(v) {
+			return v
+		}
+	}
+	return ""
 }
 
 func promoted(w http.ResponseWriter, u *upload) int {

@@ -629,3 +629,35 @@ func TestAClientsMarkerIsNotTrusted(t *testing.T) {
 		t.Fatalf("complete: %d, promoted %v", w.Code, m.has(finalKey))
 	}
 }
+
+// S7: the same bytes uploaded again under another declared SHA-256 keep the
+// first's in the index (the object is the first writer's).
+// NEGATIVE CONTROL: record the upload's own declared value and the second wins.
+func TestTheSameBytesAgainKeepTheFirstsSHA256(t *testing.T) {
+	s, tok, _ := setup(t)
+	m := newMem()
+	s.stores["s3"] = m
+	withIndex(t, s)
+	data := []byte("package tarball")
+	first := start(t, s, final, tok, data)
+	sum := md5.Sum(data)
+	other := fmt.Sprintf(`{"size": %d, "md5": %q, "sha256": %q}`, len(data),
+		base64.StdEncoding.EncodeToString(sum[:]), strings.Repeat("f", 64))
+	w := post(s, final+"?uploads", tok, other)
+	var second started
+	if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &second) != nil {
+		t.Fatalf("start: %d %s", w.Code, w.Body)
+	}
+	for _, id := range []string{first.ID, second.ID} {
+		m.upload("STAGING/"+id, data)
+	}
+	for _, id := range []string{first.ID, second.ID} {
+		if w := post(s, final+"?complete="+id, tok, ""); w.Code != 201 {
+			t.Fatalf("complete %s: %d %s", id, w.Code, w.Body)
+		}
+	}
+	want := sha256.Sum256(data)
+	if o, _ := indexed(t, s, "s3", finalKey); o.SHA256 != hex.EncodeToString(want[:]) {
+		t.Fatalf("recorded %q", o.SHA256)
+	}
+}
