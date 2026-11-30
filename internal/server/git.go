@@ -136,13 +136,19 @@ var gitProxy struct {
 	once   sync.Once
 	url    string
 	err    error
-	policy atomic.Pointer[fetchPolicy]
-	client atomic.Pointer[http.Client] // the policy's: one transport, its connections reused
+	state  atomic.Pointer[gitProxyState]
+}
+
+// gitProxyState is a policy and its client (one transport, its connections reused),
+// set together.
+type gitProxyState struct {
+	policy *fetchPolicy
+	client *http.Client
 }
 
 func startGitProxy(p *fetchPolicy) error {
-	if gitProxy.policy.Swap(p) != p {
-		gitProxy.client.Store(p.client())
+	if cur := gitProxy.state.Load(); cur == nil || cur.policy != p {
+		gitProxy.state.Store(&gitProxyState{p, p.client()})
 	}
 	gitProxy.once.Do(func() {
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -159,7 +165,8 @@ func startGitProxy(p *fetchPolicy) error {
 // serveGitProxy tunnels CONNECT (https upstreams) and passes absolute-form requests
 // (http: tests), each connection made by the policy's dialer.
 func serveGitProxy(w http.ResponseWriter, r *http.Request) {
-	p := gitProxy.policy.Load()
+	st := gitProxy.state.Load()
+	p := st.policy
 	if r.Method == http.MethodConnect {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		up, err := p.dial(ctx, "tcp", r.Host)
@@ -192,11 +199,7 @@ func serveGitProxy(w http.ResponseWriter, r *http.Request) {
 	out.Header = r.Header.Clone()
 	out.Header.Del("Proxy-Connection")
 	out.ContentLength = r.ContentLength
-	c := gitProxy.client.Load()
-	if c == nil {
-		c = p.client()
-	}
-	resp, err := c.Transport.RoundTrip(out)
+	resp, err := st.client.Transport.RoundTrip(out)
 	if err != nil {
 		log.Printf("git fetch from %s: %v", r.URL.Host, err)
 		http.Error(w, "not allowed", http.StatusBadGateway)
