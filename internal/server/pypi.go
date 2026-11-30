@@ -35,7 +35,6 @@ const (
 
 var (
 	roomWait = 10 * time.Minute // a file waits this long for room, then is not kept
-	roomPoll = time.Second
 )
 
 var errNoProject = errors.New("no such project")
@@ -239,15 +238,11 @@ func (s *Server) pypiFetch(b *Binding, key string, f pyFile, t *token.Token, now
 	}
 	job, fresh, err := s.fetches.join(k, sub, domainOf(host), budget, now)
 	if errors.Is(err, errFull) && s.fetches.waiting.Add(1) > maxRoomWaiting {
-		s.fetches.waiting.Add(-1) // too many waiting already: not kept this time
-		s.meters.refuse(b.Format, host, "full")
+		s.fetches.waiting.Add(-1) // too many waiting already: not kept this time (refused below)
 	} else if errors.Is(err, errFull) {
 		go func() {
 			defer s.fetches.waiting.Add(-1)
-			for end := time.Now().Add(roomWait); errors.Is(err, errFull) && time.Now().Before(end); {
-				time.Sleep(roomPoll)
-				job, fresh, err = s.fetches.join(k, sub, domainOf(host), budget, s.now())
-			}
+			job, fresh, err := s.fetches.joinWaiting(context.Background(), time.Now().Add(roomWait), k, sub, domainOf(host), budget, s.now)
 			s.pypiFetchJob(b, key, f, sub, k, job, fresh, err)
 		}()
 		return

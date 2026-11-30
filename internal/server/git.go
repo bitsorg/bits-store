@@ -320,11 +320,10 @@ func (s *Server) gitLocked(ctx context.Context, dir, upstream string, t *token.T
 	k := "git\x00" + dir
 	end := time.Now().Add(gitWait)
 	for {
-		job, fresh, err := s.fetches.join(k, sub, domainOf(host), budget, s.now())
+		job, fresh, err := s.fetches.joinWaiting(ctx, end, k, sub, domainOf(host), budget, s.now)
 		switch {
-		case errors.Is(err, errFull) && time.Now().Before(end):
-			time.Sleep(roomPoll)
-			continue
+		case ctx.Err() != nil:
+			return ctx.Err()
 		case err != nil:
 			s.meters.refuse("git", host, map[bool]string{true: "throttled", false: "full"}[errors.Is(err, errThrottled)])
 			return err

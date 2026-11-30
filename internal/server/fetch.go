@@ -66,7 +66,9 @@ type fetchJob struct {
 // untrusted fetches. A reload shares it, like the upload table.
 type fetchTable struct {
 	mu              sync.Mutex
-	m               map[string]*fetchJob
+	m               map[string]*fetchJob // running
+	failed          map[string]*fetchJob // until their until
+	freed           chan struct{}        // closed when a fetch ends
 	day             string
 	bySub, byDomain map[string]int
 	bySubDomain     map[[2]string]int // one subject may spend half a domain's day
@@ -82,22 +84,20 @@ func (ft *fetchTable) join(k, sub, domain string, budget *fetchPolicy, now time.
 	if ft.m == nil {
 		ft.m = map[string]*fetchJob{}
 	}
-	if j := ft.m[k]; j != nil && (j.until.IsZero() || now.Before(j.until)) {
+	if j := ft.m[k]; j != nil {
 		return j, false, nil
 	}
-	running, mine := 0, 0
-	for jk, j := range ft.m {
-		switch {
-		case !j.until.IsZero() && !now.Before(j.until):
-			delete(ft.m, jk)
-		case j.until.IsZero():
-			running++
-			if j.sub == sub {
-				mine++
-			}
+	if j := ft.failed[k]; j != nil && now.Before(j.until) {
+		return j, false, nil
+	}
+	delete(ft.failed, k)
+	mine := 0
+	for _, j := range ft.m {
+		if j.sub == sub {
+			mine++
 		}
 	}
-	if running >= maxFetching || mine >= maxFetchPerSubject {
+	if len(ft.m) >= maxFetching || mine >= maxFetchPerSubject {
 		return nil, false, errFull
 	}
 	if budget != nil {
@@ -118,17 +118,43 @@ func (ft *fetchTable) join(k, sub, domain string, budget *fetchPolicy, now time.
 	return j, true, nil
 }
 
+// roomFreed is closed when a fetch next ends. Taken before a join that finds no
+// room, it wakes the waiter for the next try.
+func (ft *fetchTable) roomFreed() <-chan struct{} {
+	ft.mu.Lock()
+	defer ft.mu.Unlock()
+	if ft.freed == nil {
+		ft.freed = make(chan struct{})
+	}
+	return ft.freed
+}
+
+// joinWaiting is join, waiting for room until end (or ctx's end): woken when a
+// fetch ends, not by polling.
+func (ft *fetchTable) joinWaiting(ctx context.Context, end time.Time, k, sub, domain string, budget *fetchPolicy, now func() time.Time) (*fetchJob, bool, error) {
+	timer := time.NewTimer(time.Until(end))
+	defer timer.Stop()
+	for {
+		freed := ft.roomFreed()
+		job, fresh, err := ft.join(k, sub, domain, budget, now())
+		if !errors.Is(err, errFull) {
+			return job, fresh, err
+		}
+		select {
+		case <-freed:
+		case <-timer.C:
+			return nil, false, err
+		case <-ctx.Done():
+			return nil, false, ctx.Err()
+		}
+	}
+}
+
 // running is how many fetches run now.
 func (ft *fetchTable) running() int {
 	ft.mu.Lock()
 	defer ft.mu.Unlock()
-	n := 0
-	for _, j := range ft.m {
-		if j.until.IsZero() {
-			n++
-		}
-	}
-	return n
+	return len(ft.m)
 }
 
 // finish records a fetch's outcome: a failure is remembered for failTTL while
@@ -136,16 +162,24 @@ func (ft *fetchTable) running() int {
 func (ft *fetchTable) finish(k string, j *fetchJob, err error, now time.Time) {
 	ft.mu.Lock()
 	j.err = err
-	failed := 0
-	for _, o := range ft.m {
-		if !o.until.IsZero() {
-			failed++
+	delete(ft.m, k)
+	if len(ft.failed) >= maxFailed {
+		for fk, f := range ft.failed {
+			if !now.Before(f.until) {
+				delete(ft.failed, fk)
+			}
 		}
 	}
-	if err == nil || errors.Is(err, errBusy) || failed >= maxFailed {
-		delete(ft.m, k)
-	} else {
+	if err != nil && !errors.Is(err, errBusy) && len(ft.failed) < maxFailed {
+		if ft.failed == nil {
+			ft.failed = map[string]*fetchJob{}
+		}
 		j.until = now.Add(failTTL)
+		ft.failed[k] = j
+	}
+	if ft.freed != nil {
+		close(ft.freed)
+		ft.freed = nil
 	}
 	ft.mu.Unlock()
 	close(j.done)
@@ -154,11 +188,7 @@ func (ft *fetchTable) finish(k string, j *fetchJob, err error, now time.Time) {
 func (ft *fetchTable) forgetFailures() {
 	ft.mu.Lock()
 	defer ft.mu.Unlock()
-	for k, j := range ft.m {
-		if !j.until.IsZero() {
-			delete(ft.m, k)
-		}
-	}
+	ft.failed = nil
 }
 
 func failDetail(w http.ResponseWriter, code int, msg, detail string) int {

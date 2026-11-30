@@ -95,7 +95,8 @@ Design: bits-services ADR 0004. One static Go binary: `make build`, `make test`.
   while the store fetches it, once, keeping it only when its SHA-256 is the one listed
   (`max_size`, the fetch budgets as for `sources`: make the files' host, `pythonhosted.org`,
   `trusted`, else beyond the day's budget a file is not kept, only logged; with too many
-  fetches running, as when pip reads a burst, a file waits up to 10 minutes for room). A kept file
+  fetches running, as when pip reads a burst, a file waits up to 10 minutes for room, woken
+  when a fetch ends; past 1000 waiting, it is not kept). A kept file
   stays readable at its link when the index drops it (what bits' pins install); the
   page lists only what the index lists. Its files' links are https (or the index's
   scheme); without their `core-metadata` pip downloads each file it considers. Nothing

@@ -611,13 +611,21 @@ func TestFetchLimits(t *testing.T) {
 	settled(t, s)
 	o.gate = nil
 	// failures take no room from new fetches, and stop being remembered when many
+	s.fetches.failed = map[string]*fetchJob{}
 	for i := range maxFailed {
-		s.fetches.m[fmt.Sprint(i)] = &fetchJob{until: now.Add(time.Hour)}
+		s.fetches.failed[fmt.Sprint(i)] = &fetchJob{until: now.Add(time.Hour)}
 	}
 	j, _, _ := s.fetches.join("one more", "x", "", nil, now)
 	s.fetches.finish("one more", j, errCut, now)
-	if len(s.fetches.m) != maxFailed {
-		t.Fatalf("%d failures remembered", len(s.fetches.m))
+	if len(s.fetches.failed) != maxFailed || s.fetches.failed["one more"] != nil {
+		t.Fatalf("%d failures remembered", len(s.fetches.failed))
+	}
+	// expired ones make room
+	s.fetches.failed["0"].until = now
+	j, _, _ = s.fetches.join("one more", "x", "", nil, now)
+	s.fetches.finish("one more", j, errCut, now)
+	if s.fetches.failed["0"] != nil || s.fetches.failed["one more"] == nil {
+		t.Fatal("an expired failure kept, or the new one not remembered")
 	}
 	src := o.URL + "/dl/pkg-new.tar.gz"
 	path, _ := srcPath(src)
@@ -768,5 +776,68 @@ func TestAccessLog(t *testing.T) {
 	settled(t, s)
 	if !strings.Contains(buf.String(), `sub="alice" grp="lhcb" jti="t-1": 3 bytes in `) {
 		t.Errorf("no account of the fetch:\n%s", buf.String())
+	}
+}
+
+// A waiter for room is woken when a fetch ends, not after a poll.
+func TestAWaiterIsWokenWhenAFetchEnds(t *testing.T) {
+	var ft fetchTable
+	now := time.Now()
+	var jobs []*fetchJob
+	for i := range maxFetching {
+		j, _, err := ft.join(fmt.Sprint(i), fmt.Sprint("sub", i), "", nil, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		jobs = append(jobs, j)
+	}
+	got := make(chan error, 1)
+	go func() {
+		_, fresh, err := ft.joinWaiting(context.Background(), time.Now().Add(time.Hour), "late", "late", "", nil, time.Now)
+		if err == nil && !fresh {
+			err = fmt.Errorf("not fresh")
+		}
+		got <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+	ft.finish("0", jobs[0], nil, now)
+	select {
+	case err := <-got:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("not woken")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := ft.joinWaiting(ctx, time.Now().Add(time.Hour), "later", "later", "", nil, time.Now); err != context.Canceled {
+		t.Fatalf("a request gone: %v", err)
+	}
+	if _, _, err := ft.joinWaiting(context.Background(), time.Now(), "later", "later", "", nil, time.Now); err != errFull {
+		t.Fatalf("the wait over: %v", err)
+	}
+}
+
+// A pypi file refused because too many wait is counted once.
+func TestTooManyWaitingIsRefusedOnce(t *testing.T) {
+	s, _, now := setup(t)
+	for i := range maxFetching {
+		s.fetches.join(fmt.Sprint(i), fmt.Sprint("sub", i), "", nil, now)
+	}
+	s.fetches.waiting.Store(maxRoomWaiting)
+	b := &Binding{Volume: "s3", Format: "pypi"}
+	s.pypiFetch(b, "PYPI/p/p-1.whl", pyFile{URL: "https://files.example.org/p-1.whl"}, nil, now)
+	refused := func() int64 {
+		s.meters.mu.Lock()
+		defer s.meters.mu.Unlock()
+		return s.meters.refused[[2]string{"pypi", "full"}]
+	}
+	for i := 0; refused() == 0 && i < 100; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if n := refused(); n != 1 || s.fetches.waiting.Load() != maxRoomWaiting {
+		t.Fatalf("refused %d times, %d waiting", n, s.fetches.waiting.Load())
 	}
 }

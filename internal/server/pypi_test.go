@@ -207,8 +207,8 @@ func TestPyPIWaitsForRoom(t *testing.T) {
 	m := newMem()
 	s.stores["s3"] = m
 	anyAddr(t)
-	defer func(w, p time.Duration) { roomWait, roomPoll = w, p }(roomWait, roomPoll)
-	roomWait, roomPoll = 5*time.Second, 10*time.Millisecond
+	defer func(w time.Duration) { roomWait = w }(roomWait)
+	roomWait = 5 * time.Second
 	n := maxFetchPerSubject + 1
 	gate := make(chan struct{})
 	var files []string

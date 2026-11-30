@@ -68,7 +68,8 @@ func TestReloadTakesAGoodConfigAndKeepsTheRunningOneOverABadOne(t *testing.T) {
 		t.Fatalf("unchanged file: reloaded %v, %v; GET %d, want 404", ok, err, get())
 	}
 	running := &fetchJob{done: make(chan struct{})}
-	s.fetches.m = map[string]*fetchJob{"failed": {until: now.Add(time.Hour)}, "running": running}
+	s.fetches.m = map[string]*fetchJob{"running": running}
+	s.fetches.failed = map[string]*fetchJob{"failed": {until: now.Add(time.Hour)}}
 	c.Bindings = append(c.Bindings, Binding{Prefix: "/store/lhcb", Volume: "s3", KeyPrefix: "TARS"})
 	writeConfig(t, path, c)
 	if ok, err := r.Check(); !ok || err != nil || get() != 302 {
@@ -77,7 +78,7 @@ func TestReloadTakesAGoodConfigAndKeepsTheRunningOneOverABadOne(t *testing.T) {
 	if c := r.cur.Load(); c.uploads != s.uploads || c.fetches != s.fetches || c.index != s.index || c.withdrawn != s.withdrawn || c.gc != s.gc || c.pages != s.pages {
 		t.Fatal("pending uploads, fetches, the index, withdrawals, collections or pages did not carry over")
 	}
-	if s.fetches.m["failed"] != nil || s.fetches.m["running"] != running {
+	if s.fetches.failed["failed"] != nil || s.fetches.m["running"] != running {
 		t.Fatal("remembered failures kept, or a running fetch dropped")
 	}
 	c.Bindings = append(c.Bindings, Binding{Prefix: "/store/atlas", Volume: "nowhere"})
