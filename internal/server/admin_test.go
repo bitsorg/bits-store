@@ -863,6 +863,15 @@ func TestAdminGCApply(t *testing.T) {
 			t.Fatalf("%s gone before the apply", k)
 		}
 	}
+	// a reload while it runs stops it, to be applied again
+	m.afterList = func() { s.gc.stopApply(errors.New("the configuration was reloaded")) }
+	apply(202, `{"id": "`+id+`", "files": `+n+`}`)
+	if j := wait(); !strings.Contains(j.Error, "code 2") {
+		t.Fatalf("a reload did not stop it: %+v", j)
+	}
+	if body := doAdmin(s, "GET", "/_admin/gc/log?id="+id, auth).Body.String(); !strings.Contains(body, "stopped: the configuration was reloaded") {
+		t.Fatalf("the stop not logged: %s", body)
+	}
 	apply(202, `{"id": "`+id+`", "files": `+n+`}`)
 	if j := wait(); j.Kind != "apply" || j.Error != "" || j.By != "admin:alice" {
 		t.Fatalf("the job: %+v", j)
@@ -884,7 +893,7 @@ func TestAdminGCApply(t *testing.T) {
 	s.gc.applied(id, &GCApplied{By: "admin:alice", Started: s.now()})
 	apply(202, `{"id": "`+id+`", "files": `+n+`}`)
 	wait()
-	if body := doAdmin(s, "GET", "/_admin/gc/log?id="+id, auth).Body.String(); strings.Count(body, "applied by") != 2 ||
+	if body := doAdmin(s, "GET", "/_admin/gc/log?id="+id, auth).Body.String(); strings.Count(body, "applied by") != 3 ||
 		strings.Count(body, "deleted: ") != len(going) {
 		t.Fatalf("not applied again: %s", body)
 	}

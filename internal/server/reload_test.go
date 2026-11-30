@@ -3,9 +3,11 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -67,6 +69,8 @@ func TestReloadTakesAGoodConfigAndKeepsTheRunningOneOverABadOne(t *testing.T) {
 	if ok, err := r.Check(); ok || err != nil || get() != 404 {
 		t.Fatalf("unchanged file: reloaded %v, %v; GET %d, want 404", ok, err, get())
 	}
+	applying, stop := context.WithCancelCause(context.Background()) // a collection's apply running
+	s.gc.stop = stop
 	running := &fetchJob{done: make(chan struct{})}
 	s.fetches.m = map[string]*fetchJob{"running": running}
 	s.fetches.failed = map[string]*fetchJob{"failed": {until: now.Add(time.Hour)}}
@@ -80,6 +84,9 @@ func TestReloadTakesAGoodConfigAndKeepsTheRunningOneOverABadOne(t *testing.T) {
 	}
 	if s.fetches.failed["failed"] != nil || s.fetches.m["running"] != running {
 		t.Fatal("remembered failures kept, or a running fetch dropped")
+	}
+	if err := context.Cause(applying); err == nil || !strings.Contains(err.Error(), "reloaded") {
+		t.Fatalf("a running apply not stopped: %v", err)
 	}
 	c.Bindings = append(c.Bindings, Binding{Prefix: "/store/atlas", Volume: "nowhere"})
 	writeConfig(t, path, c)
