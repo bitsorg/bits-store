@@ -304,3 +304,20 @@ func TestAScanHoldsUpNoLookup(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Expired: the bucket's objects whose expiry passed, the earliest first, up to n.
+func TestExpired(t *testing.T) {
+	x, _ := open(t)
+	t0 := time.UnixMilli(10_000_000_000)
+	for k, at := range map[string]time.Time{"b": t0.Add(-time.Minute), "a": t0.Add(-time.Hour), "now": t0, "later": t0.Add(time.Second), "never": {}} {
+		x.Put(ctx, "b", Object{Key: k, Size: 1, ETag: "e", Expire: at}, t0)
+	}
+	x.Put(ctx, "other", Object{Key: "c", Size: 1, ETag: "e", Expire: t0.Add(-time.Hour)}, t0)
+	got, err := x.Expired(ctx, "b", t0, Object{}, 2)
+	if err != nil || len(got) != 2 || got[0].Key != "a" || got[1].Key != "b" || !got[0].Expire.Equal(t0.Add(-time.Hour)) {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if got, _ := x.Expired(ctx, "b", t0, got[1], 10); len(got) != 1 || got[0].Key != "now" {
+		t.Fatalf("the next page: %+v", got)
+	}
+}

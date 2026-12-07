@@ -24,14 +24,15 @@ import (
 // memStore is an in-memory bucket. Its "upload" stands in for the client's PUT
 // to the presigned URL.
 type memStore struct {
-	delay      time.Duration // a slow copy widens the window between HEAD and copy
-	silentFail bool          // the copy reports success but writes nothing (200 with an error body)
-	beforeCopy func()        // runs just before the copy, e.g. to swap the staged bytes
-	noIfMatch  bool          // the backend ignores x-amz-copy-source-if-match
-	copyFails  bool          // the copy errors and writes nothing (it may still land later)
-	statFails  string        // Stat of this key fails once
-	putParted  bool          // Put writes in parts whatever the size
-	presignErr bool          // PresignPart fails
+	delay      time.Duration          // a slow copy widens the window between HEAD and copy
+	silentFail bool                   // the copy reports success but writes nothing (200 with an error body)
+	beforeCopy func()                 // runs just before the copy, e.g. to swap the staged bytes
+	noIfMatch  bool                   // the backend ignores x-amz-copy-source-if-match
+	copyFails  bool                   // the copy errors and writes nothing (it may still land later)
+	statFails  string                 // Stat of this key fails once
+	onStat     func(key string) error // a Stat's error, if any (m.mu held)
+	putParted  bool                   // Put writes in parts whatever the size
+	presignErr bool                   // PresignPart fails
 	mu         sync.Mutex
 	objs       map[string][]byte
 	meta       map[string]map[string]string
@@ -168,6 +169,11 @@ func (m *memStore) Stat(ctx context.Context, key string) (objInfo, bool, error) 
 	if key == m.statFails {
 		m.statFails = ""
 		return objInfo{}, false, fmt.Errorf("stat failed")
+	}
+	if m.onStat != nil {
+		if err := m.onStat(key); err != nil {
+			return objInfo{}, false, err
+		}
 	}
 	b, ok := m.objs[key]
 	return objInfo{int64(len(b)), m.etag(key), m.meta[key]}, ok, nil
@@ -447,6 +453,13 @@ func TestUploadSetsItsExpiry(t *testing.T) {
 		if w := post(s, final+"?uploads", tok, strings.Replace(body(data), "{", `{"expire_days": `+days+", ", 1)); w.Code != code {
 			t.Errorf("expire_days %s: %d", days, w.Code)
 		}
+	}
+	cm := "/store/lhcb/x86_64-el10-gcc14-opt/common-manifest-el9.json"
+	if w := post(s, cm+"?uploads", tok, strings.Replace(body(data), "{", `{"expire_days": 8, `, 1)); w.Code != 400 {
+		t.Errorf("a common manifest that expires: %d", w.Code)
+	}
+	if w := post(s, cm+"?uploads", tok, body(data)); w.Code != 201 {
+		t.Errorf("a common manifest: %d", w.Code)
 	}
 	w := post(s, final+"?uploads", tok, strings.Replace(body(data), "{", `{"expire_days": 8, `, 1))
 	var st started

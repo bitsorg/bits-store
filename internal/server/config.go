@@ -40,6 +40,8 @@ type Config struct {
 	// Revoked tokens, by their jti (the console's store.token event names it): refused
 	// until they expire. A reload takes a new list.
 	DeniedJti []string `json:"denied_jti"`
+	// Delete, hourly, the objects past the expiry their uploader set (expire.go).
+	Expire bool `json:"expire"`
 }
 
 // FetchConf says where fetches may go (fetch.go). Site addresses (private ones and

@@ -137,6 +137,9 @@ func (s *Server) startUpload(w http.ResponseWriter, r *http.Request, b *Binding,
 		req.Expire < 0 || req.Expire > maxExpireDays {
 		return failMsg(w, http.StatusBadRequest, "bad-request")
 	}
+	if req.Expire > 0 && strings.HasPrefix(path.Base(key+"/"+req.Name), "common-manifest-") {
+		return failMsg(w, http.StatusBadRequest, "bad-request") // it keeps packages: never expires
+	}
 	if dir != "" {
 		item := format.Item{Dir: b.unprefixed(dir)}
 		if _, err := token.ParsePath("/" + req.Name); err != nil || strings.Contains(req.Name, "/") ||

@@ -41,13 +41,19 @@ func (r *Reloader) UseGC(dir string) error {
 }
 
 // Verify lists each keyed bucket against the index, one at a time: when it was
-// never verified, then every index_verify; then reads the manifests. It never returns.
+// never verified, then every index_verify; then reads the manifests, and hourly deletes
+// what expired (with expire). It never returns.
 func (r *Reloader) Verify() {
 	failed := map[string]time.Time{} // bucket -> when its listing failed
+	var expired time.Time
 	for {
 		s := r.cur.Load()
 		s.verifyDue(context.Background(), failed)
 		s.readManifests(context.Background())
+		if s.expire && time.Since(expired) >= expireEvery {
+			s.expireDue(context.Background())
+			expired = time.Now()
+		}
 		time.Sleep(verifyTick)
 	}
 }

@@ -51,12 +51,14 @@ type Server struct {
 	plain       map[string]objectStore // volume -> plain URLs, for public bindings
 	accessLog   string
 	health      *volumeHealth
-	scrape      refreshed[string] // /metrics' answer
-	summary     refreshed[[]byte] // the admin API's
-	keptBy      keptCache         // the admin API's: the collection's verdicts
-	access      Access            // the admin API's: the configuration in force, without secrets
-	index       *index.Index      // nil: none (no -data)
-	verifyEvery time.Duration     // how often a bucket is listed against the index
+	scrape      refreshed[string]    // /metrics' answer
+	summary     refreshed[[]byte]    // the admin API's
+	keptBy      keptCache            // the admin API's: the collection's verdicts
+	access      Access               // the admin API's: the configuration in force, without secrets
+	index       *index.Index         // nil: none (no -data)
+	verifyEvery time.Duration        // how often a bucket is listed against the index
+	expire      bool                 // delete objects past their uploader's expiry (expire.go)
+	expireLeft  map[string]time.Time // bucket + key -> a deletion failed then: tried a day later
 
 	manifestKeys index.Keys       // the common manifests' signing keys
 	reads        *readTable       // GETs redirected, for the index
@@ -113,7 +115,7 @@ func New(c *Config) (*Server, error) {
 	s := &Server{verifier: v, bindings: bs, stores: map[string]objectStore{}, place: map[string]string{},
 		urlLife: life, now: time.Now, uploads: &uploadTable{}, fetches: &fetchTable{}, meters: newMeters(time.Now()), problems: &problemTable{},
 		policy: pol, fetchClient: pol.client(), plain: map[string]objectStore{}, accessLog: accessLog,
-		health: &volumeHealth{}, pages: &pageCache{}, crateIndex: &crateIndexCache{}, git: &gitShared{refreshed: map[string]time.Time{}}, verifyEvery: every, manifestKeys: mkeys, reads: &readTable{}, signer: signer,
+		health: &volumeHealth{}, pages: &pageCache{}, crateIndex: &crateIndexCache{}, git: &gitShared{refreshed: map[string]time.Time{}}, verifyEvery: every, expire: c.Expire, manifestKeys: mkeys, reads: &readTable{}, signer: signer,
 		access: accessOf(c, bs, mkeys)}
 	for name, vol := range c.Volumes {
 		s.place[name] = normEndpoint(vol.Endpoint) + " " + vol.Bucket

@@ -83,6 +83,7 @@ CREATE TABLE IF NOT EXISTS objects (
   sub     TEXT NOT NULL DEFAULT '',    -- the token's subject that wrote or fetched it
   expire  INTEGER NOT NULL DEFAULT 0,  -- ms: its uploader lets it go then (0 never)
   PRIMARY KEY (bucket, key)) WITHOUT ROWID;  -- a range of keys reads its rows in place
+CREATE INDEX IF NOT EXISTS objects_by_expire ON objects (bucket, expire) WHERE expire > 0;
 CREATE TABLE IF NOT EXISTS verified (
   bucket  TEXT PRIMARY KEY,
   at      INTEGER NOT NULL,  -- ms, the start of the listing
@@ -303,6 +304,29 @@ func (x *Index) Get(ctx context.Context, bucket, key string) (o Object, ok bool,
 		o.Expire = time.UnixMilli(expire)
 	}
 	return o, err == nil, err
+}
+
+// Expired returns up to n of the bucket's objects whose uploader let them go by now,
+// the earliest first, from after (by expiry and key; zero: the first).
+func (x *Index) Expired(ctx context.Context, bucket string, now time.Time, after Object, n int) ([]Object, error) {
+	rows, err := x.rdb.QueryContext(ctx, `SELECT key, size, etag, expire FROM objects
+		WHERE bucket = ? AND expire > 0 AND expire <= ? AND (expire, key) > (?, ?) ORDER BY expire, key LIMIT ?`,
+		bucket, ms(now), msOrZero(after.Expire), after.Key, n)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Object
+	for rows.Next() {
+		var o Object
+		var expire int64
+		if err := rows.Scan(&o.Key, &o.Size, &o.ETag, &expire); err != nil {
+			return nil, err
+		}
+		o.Expire = time.UnixMilli(expire)
+		out = append(out, o)
+	}
+	return out, rows.Err()
 }
 
 // Count is a number of objects and their bytes.

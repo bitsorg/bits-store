@@ -5,6 +5,7 @@ package index
 import (
 	"context"
 	"strings"
+	"time"
 )
 
 // Common is an indexed common manifest: its ETag and its .sig's when read, and
@@ -75,6 +76,29 @@ func (x *Index) Strays(ctx context.Context, bucket string) ([]string, error) {
 			return nil, err
 		}
 		out = append(out, k)
+	}
+	return out, rows.Err()
+}
+
+// Kept are the hashes a manifest lists (a common manifest or a BOM) that is not itself
+// past its expiry at now: what an expiry pass keeps.
+func (x *Index) Kept(ctx context.Context, bucket string, now time.Time) (map[string]bool, error) {
+	rows, err := x.rdb.QueryContext(ctx, `SELECT DISTINCT e.hash FROM manifest_entries e
+		JOIN manifests m ON m.bucket = e.bucket AND m.key = e.key
+		LEFT JOIN objects o ON o.bucket = m.bucket AND o.key = m.key
+		WHERE e.bucket = ? AND m.kind IN (?, ?) AND (o.expire IS NULL OR o.expire = 0 OR o.expire > ?)`,
+		bucket, KindCommon, KindBOM, ms(now))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var h string
+		if err := rows.Scan(&h); err != nil {
+			return nil, err
+		}
+		out[strings.ToLower(h)] = true
 	}
 	return out, rows.Err()
 }
