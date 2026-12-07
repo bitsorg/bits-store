@@ -366,7 +366,9 @@ Design: bits-services ADR 0004. One static Go binary: `make build`, `make test`.
   `POST <path>?complete=<id>` promotes it with a conditional server-side copy (201,
   also on a retry), or answers 409 if the name exists (first writer wins), 422 if size
   or MD5 differ. Size and MD5 are checked; the SHA-256 is kept as the uploader's
-  `declared-sha256` (a tarball's as `sha256`). One presigned PUT takes up to 5 GiB; a
+  `declared-sha256` (a tarball's as `sha256`). `"expire_days"` (1 to 366; bits sends it for
+  a `system: nightly:` package and its BOM) lets the object go that many days after the
+  upload: `bits-expire` in its metadata (RFC 3339) and in the index. One presigned PUT takes up to 5 GiB; a
   promote above 5 GiB copies in parts, the upload's id in the object's metadata marking
   it as its own.
 - Uploads in parts (up to 1 TiB): `POST <path>?uploads` with `{"size", "sha256",

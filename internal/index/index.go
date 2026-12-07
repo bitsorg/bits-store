@@ -32,6 +32,7 @@ type Object struct {
 	Grp    string    // the group whose token wrote it through the service; "": not known
 	Origin string    // how it came through the service: OriginUpload, OriginFill; "": not known
 	Sub    string    // the subject of the token that wrote or fetched it; "": not known
+	Expire time.Time // when its uploader lets it go (expire_days); zero: never
 }
 
 // How an object came through the service: uploaded by a client, or fetched from upstream.
@@ -64,7 +65,7 @@ type forgot struct {
 }
 
 // schemaVersion is the tables' layout: a file of another is migrated or dropped (migrate).
-const schemaVersion = 7
+const schemaVersion = 8
 
 const schema = `
 CREATE TABLE IF NOT EXISTS objects (
@@ -80,6 +81,7 @@ CREATE TABLE IF NOT EXISTS objects (
   grp     TEXT NOT NULL DEFAULT '',    -- the group that wrote it through the service ('' not known)
   origin  TEXT NOT NULL DEFAULT '',    -- upload or fill, through the service ('' not known)
   sub     TEXT NOT NULL DEFAULT '',    -- the token's subject that wrote or fetched it
+  expire  INTEGER NOT NULL DEFAULT 0,  -- ms: its uploader lets it go then (0 never)
   PRIMARY KEY (bucket, key)) WITHOUT ROWID;  -- a range of keys reads its rows in place
 CREATE TABLE IF NOT EXISTS verified (
   bucket  TEXT PRIMARY KEY,
@@ -179,7 +181,8 @@ func migrate(db *sql.DB) error {
 	}
 	// the columns each layout added to objects: an older file gains them, kept
 	added := map[int][][2]string{5: {{"reads", "INTEGER NOT NULL DEFAULT 0"}, {"read_at", "INTEGER NOT NULL DEFAULT 0"}},
-		6: {{"grp", "TEXT NOT NULL DEFAULT ''"}}, 7: {{"origin", "TEXT NOT NULL DEFAULT ''"}, {"sub", "TEXT NOT NULL DEFAULT ''"}}}
+		6: {{"grp", "TEXT NOT NULL DEFAULT ''"}}, 7: {{"origin", "TEXT NOT NULL DEFAULT ''"}, {"sub", "TEXT NOT NULL DEFAULT ''"}},
+		8: {{"expire", "INTEGER NOT NULL DEFAULT 0"}}}
 	for v >= 4 && v < schemaVersion {
 		v++
 		for _, c := range added[v] {
@@ -237,13 +240,21 @@ func (x *Index) Errors() int64 { return x.errors.Load() }
 
 func ms(t time.Time) int64 { return t.UnixMilli() }
 
+// msOrZero is ms, 0 for the zero time (none).
+func msOrZero(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return ms(t)
+}
+
 // Put records an object the service wrote, at now; an error is counted too.
 func (x *Index) Put(ctx context.Context, bucket string, o Object, now time.Time) error {
-	_, err := x.db.ExecContext(ctx, `INSERT INTO objects (bucket, key, size, etag, mtime, sha256, seen, grp, origin, sub)
-		VALUES (?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?) ON CONFLICT (bucket, key) DO UPDATE SET size = excluded.size,
+	_, err := x.db.ExecContext(ctx, `INSERT INTO objects (bucket, key, size, etag, mtime, sha256, seen, grp, origin, sub, expire)
+		VALUES (?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?) ON CONFLICT (bucket, key) DO UPDATE SET size = excluded.size,
 		etag = excluded.etag, mtime = excluded.mtime, sha256 = excluded.sha256, seen = excluded.seen,
-		grp = excluded.grp, origin = excluded.origin, sub = excluded.sub`,
-		bucket, o.Key, o.Size, o.ETag, ms(o.Mtime), o.SHA256, ms(now), o.Grp, o.Origin, o.Sub)
+		grp = excluded.grp, origin = excluded.origin, sub = excluded.sub, expire = excluded.expire`,
+		bucket, o.Key, o.Size, o.ETag, ms(o.Mtime), o.SHA256, ms(now), o.Grp, o.Origin, o.Sub, msOrZero(o.Expire))
 	if err != nil {
 		x.errors.Add(1)
 	}
@@ -278,15 +289,18 @@ func (x *Index) deletedSince(bucket, key, etag string, start time.Time) bool {
 func (x *Index) Get(ctx context.Context, bucket, key string) (o Object, ok bool, err error) {
 	var mtime int64
 	var sha sql.NullString
-	var readAt int64
-	err = x.rdb.QueryRowContext(ctx, `SELECT size, etag, mtime, sha256, grp, reads, read_at, origin, sub FROM objects
-		WHERE bucket = ? AND key = ?`, bucket, key).Scan(&o.Size, &o.ETag, &mtime, &sha, &o.Grp, &o.Reads, &readAt, &o.Origin, &o.Sub)
+	var readAt, expire int64
+	err = x.rdb.QueryRowContext(ctx, `SELECT size, etag, mtime, sha256, grp, reads, read_at, origin, sub, expire FROM objects
+		WHERE bucket = ? AND key = ?`, bucket, key).Scan(&o.Size, &o.ETag, &mtime, &sha, &o.Grp, &o.Reads, &readAt, &o.Origin, &o.Sub, &expire)
 	if err == sql.ErrNoRows {
 		return Object{}, false, nil
 	}
 	o.Key, o.Mtime, o.SHA256 = key, time.UnixMilli(mtime), sha.String
 	if readAt > 0 {
 		o.ReadAt = time.UnixMilli(readAt)
+	}
+	if expire > 0 {
+		o.Expire = time.UnixMilli(expire)
 	}
 	return o, err == nil, err
 }
@@ -356,7 +370,7 @@ func (x *Index) Verify(ctx context.Context, bucket string, start time.Time,
 			case err != nil:
 			case size != o.Size || etag != o.ETag:
 				d.Changed++ // the sha256 we recorded is no longer this object's
-				_, err = tx.ExecContext(ctx, `UPDATE objects SET size = ?, etag = ?, mtime = ?, sha256 = NULL, grp = '', origin = '', sub = '',
+				_, err = tx.ExecContext(ctx, `UPDATE objects SET size = ?, etag = ?, mtime = ?, sha256 = NULL, grp = '', origin = '', sub = '', expire = 0,
 					seen = ? WHERE bucket = ? AND key = ?`, o.Size, o.ETag, ms(o.Mtime), ms(start), bucket, o.Key)
 			default:
 				_, err = tx.ExecContext(ctx, `UPDATE objects SET seen = ? WHERE bucket = ? AND key = ?`,

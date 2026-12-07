@@ -45,8 +45,8 @@ func has(t *testing.T, x *Index, bucket, key string) bool {
 func TestVerifyRepairsAndReports(t *testing.T) {
 	x, _ := open(t)
 	t0 := time.UnixMilli(1_000_000)
-	x.Put(ctx, "b", Object{Key: "same", Size: 1, ETag: "e1", SHA256: "s1"}, t0)
-	x.Put(ctx, "b", Object{Key: "changed", Size: 2, ETag: "e2", SHA256: "s2"}, t0)
+	x.Put(ctx, "b", Object{Key: "same", Size: 1, ETag: "e1", SHA256: "s1", Expire: t0}, t0)
+	x.Put(ctx, "b", Object{Key: "changed", Size: 2, ETag: "e2", SHA256: "s2", Expire: t0}, t0)
 	x.Put(ctx, "b", Object{Key: "gone", Size: 3, ETag: "e3"}, t0)
 	x.Put(ctx, "other", Object{Key: "gone", Size: 3, ETag: "e3"}, t0) // another bucket's
 	if _, _, ok, _ := x.Verified(ctx, "b"); ok {
@@ -63,11 +63,11 @@ func TestVerifyRepairsAndReports(t *testing.T) {
 	if has(t, x, "b", "gone") || !has(t, x, "b", "new") || !has(t, x, "other", "gone") {
 		t.Fatal("not repaired, or another bucket touched")
 	}
-	if o, _, _ := x.Get(ctx, "b", "same"); o.SHA256 != "s1" {
-		t.Fatal("an unchanged object lost its sha256")
+	if o, _, _ := x.Get(ctx, "b", "same"); o.SHA256 != "s1" || !o.Expire.Equal(t0) {
+		t.Fatal("an unchanged object lost its sha256 or expiry")
 	}
-	if o, _, _ := x.Get(ctx, "b", "changed"); o.SHA256 != "" || o.ETag != "e2b" {
-		t.Fatalf("a changed object kept its old sha256: %+v", o)
+	if o, _, _ := x.Get(ctx, "b", "changed"); o.SHA256 != "" || o.ETag != "e2b" || !o.Expire.IsZero() {
+		t.Fatalf("a changed object kept its old sha256 or expiry: %+v", o)
 	}
 	at, got, ok, err := x.Verified(ctx, "b")
 	if !ok || err != nil || !at.Equal(start) || got != d {
@@ -164,10 +164,10 @@ func TestTotal(t *testing.T) {
 	}
 }
 
-// An index of layout 4 to 6 gains the columns added since and stays: not listed
+// An index of layout 4 to 7 gains the columns added since and stays: not listed
 // again; one half migrated before (a column there already) too.
 func TestFromOlderLayouts(t *testing.T) {
-	for _, from := range []string{"4", "4 and reads", "5", "5 and grp", "6"} {
+	for _, from := range []string{"4", "4 and reads", "5", "5 and grp", "6", "7"} {
 		path := filepath.Join(t.TempDir(), "index.db")
 		db, err := sql.Open("sqlite", "file:"+path)
 		if err != nil {
@@ -186,6 +186,9 @@ func TestFromOlderLayouts(t *testing.T) {
 			alter = []string{"reads INTEGER NOT NULL DEFAULT 0"}
 		case "6":
 			alter = []string{"grp TEXT NOT NULL DEFAULT ''", "reads INTEGER NOT NULL DEFAULT 0", "read_at INTEGER NOT NULL DEFAULT 0", "6"}
+		case "7":
+			alter = []string{"grp TEXT NOT NULL DEFAULT ''", "reads INTEGER NOT NULL DEFAULT 0", "read_at INTEGER NOT NULL DEFAULT 0",
+				"origin TEXT NOT NULL DEFAULT ''", "sub TEXT NOT NULL DEFAULT ''", "7"}
 		case "5 and grp":
 			alter = []string{"grp TEXT NOT NULL DEFAULT ''"}
 			fallthrough
@@ -194,7 +197,7 @@ func TestFromOlderLayouts(t *testing.T) {
 		}
 		for _, c := range alter {
 			q := "ALTER TABLE objects ADD COLUMN " + c
-			if c == "5" || c == "6" {
+			if c == "5" || c == "6" || c == "7" {
 				q = `PRAGMA user_version = ` + c
 			}
 			if _, err := db.Exec(q); err != nil {
@@ -213,10 +216,11 @@ func TestFromOlderLayouts(t *testing.T) {
 			t.Fatalf("reads since %v, %v", since, err)
 		}
 		x.AddReads(ctx, map[[2]string]Read{{"b", "k"}: {N: 2, Last: time.UnixMilli(5)}, {"b", "none"}: {N: 1}})
-		if err := x.Put(ctx, "b", Object{Key: "w", Size: 1, ETag: "e", Grp: "lhcb", Origin: OriginUpload, Sub: "alice"}, time.Now()); err != nil {
+		expire := time.UnixMilli(7_000)
+		if err := x.Put(ctx, "b", Object{Key: "w", Size: 1, ETag: "e", Grp: "lhcb", Origin: OriginUpload, Sub: "alice", Expire: expire}, time.Now()); err != nil {
 			t.Fatal(err)
 		}
-		if o, _, err := x.Get(ctx, "b", "w"); err != nil || o.Grp != "lhcb" || o.Origin != OriginUpload || o.Sub != "alice" {
+		if o, _, err := x.Get(ctx, "b", "w"); err != nil || o.Grp != "lhcb" || o.Origin != OriginUpload || o.Sub != "alice" || !o.Expire.Equal(expire) {
 			t.Fatalf("from %s: the writer's group not kept: %+v %v", from, o, err)
 		}
 		x.Close()

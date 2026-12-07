@@ -33,7 +33,8 @@ import (
 //	                                or is being promoted, 422 wrong size or MD5
 //
 // Size and MD5 are checked; the SHA-256 is the uploader's declaration, kept as
-// "declared-sha256" (a tarball's as "sha256", bits' name). First-writer-wins needs one
+// "declared-sha256" (a tarball's as "sha256", bits' name). "expire_days" (1 to 366) lets
+// the object go that long after: "bits-expire" (RFC 3339). First-writer-wins needs one
 // instance: the lease is in memory.
 const (
 	stagingPrefix = "STAGING"
@@ -43,6 +44,7 @@ const (
 	completeGrace = time.Hour // after the URL expires, time left to complete
 	minTokenLeft  = time.Minute
 	copyTimeout   = 10 * time.Minute // and a second per 32 MiB beyond (copyTime)
+	maxExpireDays = 366
 )
 
 var stepTimeout = time.Minute // a promote's other calls (Stat, Remove), each phase
@@ -127,10 +129,12 @@ func (s *Server) startUpload(w http.ResponseWriter, r *http.Request, b *Binding,
 		SHA256   string   `json:"sha256"`
 		PartSize int64    `json:"part_size"`
 		PartMD5  []string `json:"part_md5"`
+		Expire   int      `json:"expire_days"`
 	}
 	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
 	dec.DisallowUnknownFields()
-	if dec.Decode(&req) != nil || req.Size <= 0 || !sha256Hex.MatchString(req.SHA256) || (dir == "") != (req.Name == "") {
+	if dec.Decode(&req) != nil || req.Size <= 0 || !sha256Hex.MatchString(req.SHA256) || (dir == "") != (req.Name == "") ||
+		req.Expire < 0 || req.Expire > maxExpireDays {
 		return failMsg(w, http.StatusBadRequest, "bad-request")
 	}
 	if dir != "" {
@@ -150,6 +154,9 @@ func (s *Server) startUpload(w http.ResponseWriter, r *http.Request, b *Binding,
 		u.meta["bits-group"] = url.PathEscape(t.Grp) // its writer (not in a listing)
 	}
 	u.meta["bits-by"] = url.PathEscape(t.Sub) // who uploaded it
+	if req.Expire > 0 {
+		u.meta["bits-expire"] = now.Add(time.Duration(req.Expire) * 24 * time.Hour).UTC().Format(time.RFC3339)
+	}
 	if req.PartMD5 != nil {
 		var ok bool
 		u.partMD5, u.md5Hex, ok = checkParts(req.Size, req.PartSize, req.PartMD5)
@@ -306,7 +313,8 @@ func (s *Server) promote(parent context.Context, u *upload, id string, now time.
 	done := func(fi objInfo) (int, string) {
 		s.uploads.markDone(id) // first: a retry must not look for the staged object
 		if s.index != nil {
-			o := index.Object{Key: u.key, Size: fi.Size, ETag: fi.ETag, Mtime: now, SHA256: declaredOf(fi), Grp: writer(fi)}
+			o := index.Object{Key: u.key, Size: fi.Size, ETag: fi.ETag, Mtime: now, SHA256: declaredOf(fi), Grp: writer(fi),
+				Expire: expireOf(fi)}
 			o.Origin, o.Sub = originOf(fi)
 			if err := s.index.Put(ctx, place, o, s.now()); err != nil {
 				s.errorf("index_write_failed", u.key, "index %s: %v", u.key, err) // a verify adds it
@@ -527,6 +535,12 @@ func originOf(fi objInfo) (string, string) {
 		return index.OriginUpload, by
 	}
 	return "", ""
+}
+
+// expireOf is when the object's uploader lets it go (its "bits-expire"); zero: never.
+func expireOf(fi objInfo) time.Time {
+	t, _ := time.Parse(time.RFC3339, fi.Meta["bits-expire"])
+	return t
 }
 
 // writer is the group that wrote an object through the service; "": not known.

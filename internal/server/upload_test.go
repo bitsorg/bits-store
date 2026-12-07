@@ -436,6 +436,43 @@ func TestUploadRefusals(t *testing.T) {
 	}
 }
 
+// expire_days lets the object go that long after: in its metadata and the index.
+func TestUploadSetsItsExpiry(t *testing.T) {
+	s, tok, now := setup(t)
+	m := newMem()
+	s.stores["s3"] = m
+	withIndex(t, s)
+	data := []byte("nightly")
+	for days, code := range map[string]int{"-1": 400, "367": 400, "1.5": 400, `"8"`: 400} {
+		if w := post(s, final+"?uploads", tok, strings.Replace(body(data), "{", `{"expire_days": `+days+", ", 1)); w.Code != code {
+			t.Errorf("expire_days %s: %d", days, w.Code)
+		}
+	}
+	w := post(s, final+"?uploads", tok, strings.Replace(body(data), "{", `{"expire_days": 8, `, 1))
+	var st started
+	if json.Unmarshal(w.Body.Bytes(), &st); w.Code != 201 {
+		t.Fatalf("start: %d %s", w.Code, w.Body)
+	}
+	m.upload("STAGING/"+st.ID, data)
+	if w := post(s, final+"?complete="+st.ID, tok, ""); w.Code != 201 {
+		t.Fatalf("complete: %d", w.Code)
+	}
+	want := now.Add(8 * 24 * time.Hour).UTC().Truncate(time.Second)
+	if got := m.meta[finalKey]["bits-expire"]; got != want.Format(time.RFC3339) {
+		t.Fatalf("bits-expire %q", got)
+	}
+	if o, ok := indexed(t, s, "s3", finalKey); !ok || !o.Expire.Equal(want) {
+		t.Fatalf("index: %+v", o)
+	}
+	other := []byte("kept")
+	st = start(t, s, final+"2", tok, other)
+	m.upload("STAGING/"+st.ID, other)
+	post(s, final+"2?complete="+st.ID, tok, "")
+	if o, ok := indexed(t, s, "s3", finalKey+"2"); !ok || !o.Expire.IsZero() || m.meta[finalKey+"2"]["bits-expire"] != "" {
+		t.Fatalf("without expire_days: %+v", o)
+	}
+}
+
 func TestUploadExpires(t *testing.T) {
 	s, tok, now := setup(t)
 	m := newMem()
